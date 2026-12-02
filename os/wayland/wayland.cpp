@@ -27,13 +27,16 @@
 #include "cursor-shape-v1-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
 #include "linux-dmabuf-v1-client-protocol.h"
+#include "pointer-gestures-unstable-v1-client-protocol.h"
 #include "tablet-v2-client-protocol.h"
 #include "text-input-unstable-v3-client-protocol.h"
 #include "viewporter-client-protocol.h"
+#include "xdg-activation-v1-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-dialog-v1-client-protocol.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
+#include "xdg-toplevel-icon-v1-client-protocol.h"
 
 #include <linux/input-event-codes.h>
 #include <sys/mman.h>
@@ -166,6 +169,62 @@ const zwp_linux_dmabuf_feedback_v1_listener g_feedbackListener = {
 };
 
 FeedbackState g_defaultFeedbackState;
+
+const xdg_activation_token_v1_listener g_activationTokenListener = {
+  // done
+  [](void* data, xdg_activation_token_v1*, const char* token) {
+    if (Wayland* wl = Wayland::instance())
+      wl->onActivationToken(data, token);
+  },
+};
+
+const zwp_pointer_gesture_pinch_v1_listener g_pinchListener = {
+  // begin
+  [](void* data,
+     zwp_pointer_gesture_pinch_v1*,
+     uint32_t serial,
+     uint32_t,
+     wl_surface* surface,
+     uint32_t) { static_cast<Wayland*>(data)->onPinchBegin(serial, surface); },
+  // update
+  [](void* data,
+     zwp_pointer_gesture_pinch_v1*,
+     uint32_t,
+     wl_fixed_t,
+     wl_fixed_t,
+     wl_fixed_t scale,
+     wl_fixed_t) { static_cast<Wayland*>(data)->onPinchUpdate(scale); },
+  // end
+  [](void*, zwp_pointer_gesture_pinch_v1*, uint32_t, uint32_t, int32_t) {},
+};
+
+wl_touch_listener make_touch_listener()
+{
+  // Filled field by field (newer wl_seat versions add events)
+  wl_touch_listener l = {};
+  l.down = [](void* data,
+              wl_touch*,
+              uint32_t serial,
+              uint32_t,
+              wl_surface* surface,
+              int32_t id,
+              wl_fixed_t x,
+              wl_fixed_t y) {
+    static_cast<Wayland*>(data)->onTouchDown(serial, surface, id, x, y);
+  };
+  l.up = [](void* data, wl_touch*, uint32_t serial, uint32_t, int32_t id) {
+    static_cast<Wayland*>(data)->onTouchUp(serial, id);
+  };
+  l.motion = [](void* data, wl_touch*, uint32_t, int32_t id, wl_fixed_t x, wl_fixed_t y) {
+    static_cast<Wayland*>(data)->onTouchMotion(id, x, y);
+  };
+  l.frame = [](void*, wl_touch*) {};
+  l.cancel = [](void* data, wl_touch*) { static_cast<Wayland*>(data)->onTouchCancel(); };
+  l.shape = [](void*, wl_touch*, int32_t, wl_fixed_t, wl_fixed_t) {};
+  l.orientation = [](void*, wl_touch*, int32_t, wl_fixed_t) {};
+  return l;
+}
+const wl_touch_listener g_touchListener = make_touch_listener();
 
 const wl_seat_listener g_seatListener = {
   [](void* data, wl_seat*, uint32_t caps) {
@@ -433,6 +492,15 @@ Wayland::~Wayland()
     wp_viewporter_destroy(m_viewporter);
   if (m_dialogManager)
     xdg_wm_dialog_v1_destroy(m_dialogManager);
+  for (auto& req : m_activationRequests)
+    xdg_activation_token_v1_destroy(static_cast<xdg_activation_token_v1*>(req->token));
+  m_activationRequests.clear();
+  if (m_activation)
+    xdg_activation_v1_destroy(m_activation);
+  if (m_iconManager)
+    xdg_toplevel_icon_manager_v1_destroy(m_iconManager);
+  if (m_gestures)
+    zwp_pointer_gestures_v1_destroy(m_gestures);
   if (m_defaultFeedback)
     zwp_linux_dmabuf_feedback_v1_destroy(m_defaultFeedback);
   if (m_dmabuf)
@@ -628,6 +696,16 @@ void Wayland::onGlobal(wl_registry* registry,
                                                 &g_defaultFeedbackState);
     }
   }
+  else if (std::strcmp(iface, xdg_toplevel_icon_manager_v1_interface.name) == 0) {
+    m_iconManager = static_cast<xdg_toplevel_icon_manager_v1*>(
+      bind(&xdg_toplevel_icon_manager_v1_interface, 1));
+  }
+  else if (std::strcmp(iface, xdg_activation_v1_interface.name) == 0) {
+    m_activation = static_cast<xdg_activation_v1*>(bind(&xdg_activation_v1_interface, 1));
+  }
+  else if (std::strcmp(iface, zwp_pointer_gestures_v1_interface.name) == 0) {
+    m_gestures = static_cast<zwp_pointer_gestures_v1*>(bind(&zwp_pointer_gestures_v1_interface, 1));
+  }
   else if (std::strcmp(iface, xdg_wm_dialog_v1_interface.name) == 0) {
     m_dialogManager = static_cast<xdg_wm_dialog_v1*>(bind(&xdg_wm_dialog_v1_interface, 1));
   }
@@ -736,6 +814,18 @@ WindowWayland* Wayland::windowFromSurface(wl_surface* surface) const
 
 void Wayland::forgetWindowFocus(WindowWayland* window)
 {
+  if (m_pinchWindow == window)
+    m_pinchWindow = nullptr;
+  if (m_touchWindow == window) {
+    m_touchWindow = nullptr;
+    m_touchId = -1;
+  }
+  for (auto& req : m_activationRequests) {
+    if (req->window == window)
+      req->window = nullptr;
+  }
+  if (m_pendingActivation == window)
+    m_pendingActivation = nullptr;
   if (m_textInputIME)
     m_textInputIME->forgetWindow(window);
   if (m_tablet)
@@ -764,9 +854,28 @@ void Wayland::onSeatCapabilities(const uint32_t caps)
     if (m_cursorShapeManager) {
       m_cursorShapeDevice = wp_cursor_shape_manager_v1_get_pointer(m_cursorShapeManager, m_pointer);
     }
+    if (m_gestures) {
+      m_pinch = zwp_pointer_gestures_v1_get_pinch_gesture(m_gestures, m_pointer);
+      zwp_pointer_gesture_pinch_v1_add_listener(m_pinch, &g_pinchListener, this);
+    }
   }
   else if (!hasPointer && m_pointer) {
     releasePointer();
+  }
+
+  const bool hasTouch = (caps & WL_SEAT_CAPABILITY_TOUCH);
+  if (hasTouch && !m_touch) {
+    m_touch = wl_seat_get_touch(m_seat);
+    wl_touch_add_listener(m_touch, &g_touchListener, this);
+  }
+  else if (!hasTouch && m_touch) {
+    if (m_seatVersion >= WL_TOUCH_RELEASE_SINCE_VERSION)
+      wl_touch_release(m_touch);
+    else
+      wl_touch_destroy(m_touch);
+    m_touch = nullptr;
+    m_touchId = -1;
+    m_touchWindow = nullptr;
   }
 
   if (hasKeyboard && !m_keyboard) {
@@ -780,6 +889,10 @@ void Wayland::onSeatCapabilities(const uint32_t caps)
 
 void Wayland::releasePointer()
 {
+  if (m_pinch) {
+    zwp_pointer_gesture_pinch_v1_destroy(m_pinch);
+    m_pinch = nullptr;
+  }
   if (m_cursorShapeDevice) {
     wp_cursor_shape_device_v1_destroy(m_cursorShapeDevice);
     m_cursorShapeDevice = nullptr;
@@ -966,6 +1079,139 @@ void Wayland::onPointerFrame()
   ev.setPreciseWheel(!wheel);
   ev.setPointerType(wheel ? PointerType::Mouse : PointerType::Touchpad);
   m_pointerFocus->queueMouseEvent(ev);
+}
+
+void Wayland::activateWindow(WindowWayland* window)
+{
+  if (!m_activation || !window || !window->wlSurface())
+    return;
+  // Wait until all our windows are on screen: compositors usually
+  // focus a window when it's mapped, and an app activates a window
+  // just after creating another one (e.g. Aseprite activates the main
+  // window after opening the floating Preview window).
+  m_pendingActivation = window;
+}
+
+void Wayland::requestActivationToken(WindowWayland* window)
+{
+  auto req = std::make_unique<ActivationRequest>();
+  req->window = window;
+  auto* token = xdg_activation_v1_get_activation_token(m_activation);
+  req->token = token;
+  xdg_activation_token_v1_add_listener(token, &g_activationTokenListener, req.get());
+  // The token is valid if it comes from a recent input event in one of
+  // our windows (focus stealing prevention).
+  if (m_seat && m_lastInputSerial)
+    xdg_activation_token_v1_set_serial(token, m_lastInputSerial, m_seat);
+  if (m_keyboardFocus)
+    xdg_activation_token_v1_set_surface(token, m_keyboardFocus->wlSurface());
+  xdg_activation_token_v1_commit(token);
+  m_activationRequests.push_back(std::move(req));
+  wl_display_flush(m_display);
+}
+
+void Wayland::onActivationToken(void* request, const char* token)
+{
+  auto it = std::find_if(m_activationRequests.begin(),
+                         m_activationRequests.end(),
+                         [request](const auto& r) { return r.get() == request; });
+  if (it == m_activationRequests.end())
+    return;
+  if ((*it)->window && token)
+    xdg_activation_v1_activate(m_activation, token, (*it)->window->wlSurface());
+  xdg_activation_token_v1_destroy(static_cast<xdg_activation_token_v1*>((*it)->token));
+  m_activationRequests.erase(it);
+}
+
+void Wayland::onPinchBegin(const uint32_t serial, wl_surface* surface)
+{
+  m_pinchWindow = windowFromSurface(surface);
+  m_pinchScale = 1.0;
+}
+
+void Wayland::onPinchUpdate(const int32_t scale)
+{
+  if (!m_pinchWindow)
+    return;
+
+  // TouchMagnify events carry the change of magnification since the
+  // previous event (as on macOS).
+  const double s = wl_fixed_to_double(scale);
+  const double delta = s - m_pinchScale;
+  m_pinchScale = s;
+  if (delta == 0.0)
+    return;
+
+  Event ev;
+  ev.setType(Event::TouchMagnify);
+  ev.setMagnification(float(delta));
+  ev.setModifiers(keyModifiers());
+  ev.setPosition(m_pinchWindow->surfaceToLaf(m_pointerX, m_pointerY));
+  ev.setPointerType(PointerType::Touchpad);
+  m_pinchWindow->queueEvent(ev);
+}
+
+void Wayland::onTouchDown(const uint32_t serial,
+                          wl_surface* surface,
+                          const int32_t id,
+                          const int32_t x,
+                          const int32_t y)
+{
+  m_lastInputSerial = serial;
+  if (m_touchId >= 0) // Only the first touch point acts as the mouse
+    return;
+  m_touchWindow = windowFromSurface(surface);
+  if (!m_touchWindow)
+    return;
+  m_touchId = id;
+  setLastPointerPosition(m_touchWindow, x, y);
+
+  Event ev;
+  ev.setModifiers(keyModifiers());
+  ev.setPosition(m_touchWindow->surfaceToLaf(x, y));
+  ev.setPointerType(PointerType::Touch);
+  ev.setType(Event::MouseMove);
+  m_touchWindow->queueMouseEvent(ev);
+  ev.setType(Event::MouseDown);
+  ev.setButton(Event::LeftButton);
+  m_touchWindow->queueMouseEvent(ev);
+}
+
+void Wayland::onTouchMotion(const int32_t id, const int32_t x, const int32_t y)
+{
+  if (id != m_touchId || !m_touchWindow)
+    return;
+  setLastPointerPosition(m_touchWindow, x, y);
+
+  Event ev;
+  ev.setType(Event::MouseMove);
+  ev.setModifiers(keyModifiers());
+  ev.setPosition(m_touchWindow->surfaceToLaf(x, y));
+  ev.setPointerType(PointerType::Touch);
+  m_touchWindow->queueMouseEvent(ev);
+}
+
+void Wayland::onTouchUp(const uint32_t serial, const int32_t id)
+{
+  if (id != m_touchId)
+    return;
+  if (m_touchWindow) {
+    Event ev;
+    ev.setType(Event::MouseUp);
+    ev.setButton(Event::LeftButton);
+    ev.setModifiers(keyModifiers());
+    ev.setPosition(m_touchWindow->surfaceToLaf(m_pointerX, m_pointerY));
+    ev.setPointerType(PointerType::Touch);
+    m_touchWindow->queueMouseEvent(ev);
+  }
+  m_touchId = -1;
+  m_touchWindow = nullptr;
+}
+
+void Wayland::onTouchCancel()
+{
+  if (m_touchId >= 0)
+    onTouchUp(0, m_touchId);
 }
 
 gfx::Point Wayland::pointerPosition() const
@@ -1201,6 +1447,17 @@ void Wayland::onKeyboardLeave(const uint32_t serial, wl_surface* surface)
 
 void Wayland::afterDispatch()
 {
+  if (m_pendingActivation) {
+    const bool allMapped = std::all_of(m_windows.begin(),
+                                       m_windows.end(),
+                                       [](const WindowWayland* w) { return w->isMapped(); });
+    if (allMapped) {
+      WindowWayland* window = m_pendingActivation;
+      m_pendingActivation = nullptr;
+      requestActivationToken(window);
+    }
+  }
+
   // The compositor wants us to render on another GPU (e.g. the main
   // window was moved to a monitor connected to an external GPU)
   if (m_gpuChanged) {

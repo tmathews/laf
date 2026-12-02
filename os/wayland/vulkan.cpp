@@ -420,7 +420,31 @@ void VulkanSwapchain::destroySwapchain()
 
 bool VulkanSwapchain::createSwapchain(const gfx::Size& size, const bool transparent)
 {
-  destroySwapchain();
+  // Keep the old swapchain to pass it as oldSwapchain (the driver can
+  // reuse its resources, which makes resizing faster), but release
+  // everything that refers to its images.
+  VkSwapchainKHR oldSwapchain = m_swapchain;
+  if (oldSwapchain) {
+    vkDeviceWaitIdle(m_device->device());
+    m_surfaces.clear();
+    for (VkSemaphore s : m_acquireSemaphores)
+      vkDestroySemaphore(m_device->device(), s, nullptr);
+    for (VkSemaphore s : m_renderSemaphores)
+      vkDestroySemaphore(m_device->device(), s, nullptr);
+    m_acquireSemaphores.clear();
+    m_renderSemaphores.clear();
+    m_images.clear();
+    m_swapchain = VK_NULL_HANDLE;
+  }
+  struct DestroyOld {
+    VkDevice dev;
+    VkSwapchainKHR swapchain;
+    ~DestroyOld()
+    {
+      if (swapchain)
+        vkDestroySwapchainKHR(dev, swapchain, nullptr);
+    }
+  } destroyOld{ m_device->device(), oldSwapchain };
 
   VkPhysicalDevice pd = m_device->physicalDevice();
   VkDevice dev = m_device->device();
@@ -499,6 +523,7 @@ bool VulkanSwapchain::createSwapchain(const gfx::Size& size, const bool transpar
   sci.compositeAlpha = alpha;
   sci.presentMode = presentMode;
   sci.clipped = VK_TRUE;
+  sci.oldSwapchain = oldSwapchain;
   if (vkCreateSwapchainKHR(dev, &sci, nullptr, &m_swapchain) != VK_SUCCESS) {
     m_swapchain = VK_NULL_HANDLE;
     return false;

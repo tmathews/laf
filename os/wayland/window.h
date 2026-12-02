@@ -116,6 +116,9 @@ public:
   void prepareExternalCommit();
 
   // First top-level window (it decides where we render with GPU)
+  // True when the window has its first frame on screen
+  bool isMapped() const { return m_mapped || !m_visible; }
+
   bool isMainWindowCandidate() const { return m_kind == WindowSpec::Kind::Normal && !m_parent; }
 
   // The compositor wants us to render on another GPU (DRM device
@@ -180,6 +183,8 @@ private:
   wl_callback* m_frameCallback = nullptr;
 
   std::array<ShmBuffer, 3> m_buffers;
+  // Buffers of the icon (they must not change after set_icon)
+  std::vector<std::unique_ptr<ShmBuffer>> m_iconBuffers;
   gfx::Region m_damage; // Damage since the last commit (buffer pixels)
   bool m_needsCommit = false;
   bool m_externalPresenter = false;
@@ -197,6 +202,7 @@ private:
   gfx::Size m_restoredSize;       // Size before maximize/fullscreen
   gfx::Size m_pendingSize;        // From the last xdg_toplevel.configure (logical)
   bool m_configured = false;
+  bool m_mapped = false; // A buffer was committed after the role was created
   bool m_constructing = true;
   bool m_visible = true;
   bool m_maximized = false;

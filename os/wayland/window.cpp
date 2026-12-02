@@ -14,6 +14,8 @@
 #include "base/log.h"
 #include "gfx/color_space.h"
 #include "os/event_queue.h"
+#include "os/surface.h"
+#include "os/surface_format.h"
 #include "os/system.h"
 #include "os/wayland/screen.h"
 #include "os/wayland/wayland.h"
@@ -25,6 +27,7 @@
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-dialog-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
+#include "xdg-toplevel-icon-v1-client-protocol.h"
 
 #include <wayland-client.h>
 
@@ -359,6 +362,7 @@ void WindowWayland::createRole()
     m_parent->m_popupChildren.push_back(this);
 
     m_configured = false;
+    m_mapped = false;
     wl_surface_commit(m_surface);
     return;
   }
@@ -401,6 +405,7 @@ void WindowWayland::createRole()
 
   // Initial commit without a buffer to get the first configure.
   m_configured = false;
+  m_mapped = false;
   wl_surface_commit(m_surface);
 }
 
@@ -502,8 +507,8 @@ void WindowWayland::setVisible(const bool visible)
 
 void WindowWayland::activate()
 {
-  // TODO Use xdg-activation-v1 (needs a token from another client or
-  //      from an input event).
+  if (Wayland* wl = Wayland::instance())
+    wl->activateWindow(this);
 }
 
 void WindowWayland::maximize()
@@ -537,8 +542,57 @@ void WindowWayland::setTitle(const std::string& title)
 
 void WindowWayland::setIcons(const SurfaceList& icons)
 {
-  // TODO Use xdg-toplevel-icon-v1. Until then the compositor uses
-  //      the icon from the .desktop file matching the app_id.
+  // Without xdg-toplevel-icon-v1 the compositor uses the icon of the
+  // .desktop file matching our app_id.
+  Wayland* wl = Wayland::instance();
+  if (!wl || !wl->iconManager() || !m_xdgToplevel || icons.empty())
+    return;
+
+  xdg_toplevel_icon_v1* icon = xdg_toplevel_icon_manager_v1_create_icon(wl->iconManager());
+  std::vector<std::unique_ptr<ShmBuffer>> buffers;
+  for (const SurfaceRef& surface : icons) {
+    // Icons must be square
+    if (!surface || surface->width() != surface->height())
+      continue;
+
+    SurfaceFormatData format;
+    surface->getFormat(&format);
+    if (format.bitsPerPixel != 32)
+      continue;
+
+    const int size = surface->width();
+    auto buf = std::make_unique<ShmBuffer>();
+    if (!buf->create(wl->shm(), gfx::Size(size, size), WL_SHM_FORMAT_ARGB8888))
+      continue;
+
+    // Premultiplied ARGB8888 (native endian)
+    for (int y = 0; y < size; ++y) {
+      const auto* src = reinterpret_cast<const uint32_t*>(surface->getData(0, y));
+      auto* dst = reinterpret_cast<uint32_t*>(buf->data() + y * buf->stride());
+      for (int x = 0; x < size; ++x) {
+        const uint32_t c = src[x];
+        const uint32_t a = (c & format.alphaMask) >> format.alphaShift;
+        uint32_t r = (c & format.redMask) >> format.redShift;
+        uint32_t g = (c & format.greenMask) >> format.greenShift;
+        uint32_t b = (c & format.blueMask) >> format.blueShift;
+        if (format.pixelAlpha == PixelAlpha::kStraight) {
+          r = r * a / 255;
+          g = g * a / 255;
+          b = b * a / 255;
+        }
+        dst[x] = (a << 24) | (r << 16) | (g << 8) | b;
+      }
+    }
+    xdg_toplevel_icon_v1_add_buffer(icon, buf->buffer(), 1);
+    buffers.push_back(std::move(buf));
+  }
+
+  if (!buffers.empty()) {
+    xdg_toplevel_icon_manager_v1_set_icon(wl->iconManager(), m_xdgToplevel, icon);
+    m_iconBuffers = std::move(buffers);
+  }
+  xdg_toplevel_icon_v1_destroy(icon);
+  wl_display_flush(wl->display());
 }
 
 gfx::Rect WindowWayland::frame() const
@@ -996,6 +1050,7 @@ void WindowWayland::setExternalPresenter(const bool state)
 
 void WindowWayland::prepareExternalCommit()
 {
+  m_mapped = true;
   if (m_viewport)
     wp_viewport_set_destination(m_viewport, m_logicalSize.w, m_logicalSize.h);
   m_needsCommit = false;
@@ -1069,6 +1124,7 @@ void WindowWayland::present()
   wl_surface_commit(m_surface);
   buf->busy = true;
   m_needsCommit = false;
+  m_mapped = true;
 
   wl_display_flush(Wayland::instance()->display());
 }

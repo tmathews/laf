@@ -171,6 +171,9 @@ elseif(LAF_LINUX_BACKEND STREQUAL "wayland")
     "stable/linux-dmabuf/linux-dmabuf-v1.xml|unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml"
     "staging/fractional-scale/fractional-scale-v1.xml"
     "staging/xdg-dialog/xdg-dialog-v1.xml"
+    "staging/xdg-toplevel-icon/xdg-toplevel-icon-v1.xml"
+    "staging/xdg-activation/xdg-activation-v1.xml"
+    "unstable/pointer-gestures/pointer-gestures-unstable-v1.xml"
     # cursor-shape-v1 references zwp_tablet_tool_v2
     "stable/tablet/tablet-v2.xml|unstable/tablet/tablet-unstable-v2.xml")
   foreach(_proto ${_laf_wl_protocols})

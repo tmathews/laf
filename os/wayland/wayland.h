@@ -46,6 +46,11 @@ struct zxdg_output_manager_v1;
 struct zwp_linux_dmabuf_v1;
 struct zwp_linux_dmabuf_feedback_v1;
 struct xdg_wm_dialog_v1;
+struct xdg_toplevel_icon_manager_v1;
+struct xdg_activation_v1;
+struct zwp_pointer_gestures_v1;
+struct zwp_pointer_gesture_pinch_v1;
+struct wl_touch;
 struct zxdg_output_v1;
 struct wp_cursor_shape_manager_v1;
 struct wp_cursor_shape_device_v1;
@@ -108,6 +113,23 @@ public:
   zxdg_decoration_manager_v1* decorationManager() const { return m_decorationManager; }
   wp_viewporter* viewporter() const { return m_viewporter; }
   xdg_wm_dialog_v1* dialogManager() const { return m_dialogManager; }
+  xdg_toplevel_icon_manager_v1* iconManager() const { return m_iconManager; }
+
+  // Asks the compositor to activate (focus) the window with
+  // xdg-activation (using the serial of our last input event).
+  void activateWindow(WindowWayland* window);
+  void onActivationToken(void* request, const char* token);
+  void requestActivationToken(WindowWayland* window);
+
+  // Touchpad pinch gestures
+  void onPinchBegin(uint32_t serial, wl_surface* surface);
+  void onPinchUpdate(int32_t scale);
+
+  // Touch screens (the first touch point is used as the mouse)
+  void onTouchDown(uint32_t serial, wl_surface* surface, int32_t id, int32_t x, int32_t y);
+  void onTouchUp(uint32_t serial, int32_t id);
+  void onTouchMotion(int32_t id, int32_t x, int32_t y);
+  void onTouchCancel();
   zwp_linux_dmabuf_v1* dmabuf() const { return m_dmabuf; }
 
   // GPU (DRM device number) where our windows should render, from the
@@ -247,6 +269,21 @@ private:
   wp_cursor_shape_manager_v1* m_cursorShapeManager = nullptr;
   wp_viewporter* m_viewporter = nullptr;
   xdg_wm_dialog_v1* m_dialogManager = nullptr;
+  xdg_toplevel_icon_manager_v1* m_iconManager = nullptr;
+  xdg_activation_v1* m_activation = nullptr;
+  struct ActivationRequest {
+    void* token = nullptr; // xdg_activation_token_v1*
+    WindowWayland* window = nullptr;
+  };
+  std::vector<std::unique_ptr<ActivationRequest>> m_activationRequests;
+  WindowWayland* m_pendingActivation = nullptr;
+  zwp_pointer_gestures_v1* m_gestures = nullptr;
+  zwp_pointer_gesture_pinch_v1* m_pinch = nullptr;
+  WindowWayland* m_pinchWindow = nullptr;
+  double m_pinchScale = 1.0;
+  wl_touch* m_touch = nullptr;
+  WindowWayland* m_touchWindow = nullptr;
+  int32_t m_touchId = -1; // Touch point used as the mouse
   zwp_linux_dmabuf_v1* m_dmabuf = nullptr;
   zwp_linux_dmabuf_feedback_v1* m_defaultFeedback = nullptr;
   dev_t m_defaultMainDevice = 0;
