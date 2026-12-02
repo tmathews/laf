@@ -87,6 +87,14 @@ void SystemWayland::listScreens(ScreenList& list)
     const auto& outputs = wl->outputs();
     for (size_t i = 0; i < outputs.size(); ++i)
       list.push_back(make_ref<ScreenWayland>(outputs[i].get(), i == 0));
+
+    // A copy of the screens in the virtual space of each extra
+    // top-level window, so apps that keep windows inside the screens
+    // don't move their popups out of their top-level.
+    for (const gfx::Point& origin : wl->virtualOrigins()) {
+      for (const auto& out : outputs)
+        list.push_back(make_ref<ScreenWayland>(out.get(), false, origin));
+    }
   }
   else {
     list.push_back(make_ref<ScreenWayland>(nullptr, true));

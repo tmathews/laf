@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <unistd.h>
@@ -180,6 +181,21 @@ WindowWayland::WindowWayland(const WindowSpec& spec)
   // coordinate space of the top-level window).
   m_requestedOrigin = rc.origin();
 
+  // Wayland doesn't tell us where top-level windows are, but apps
+  // compare "screen" positions between their windows (e.g. Aseprite
+  // finds the window under the mouse with frame().contains()). If all
+  // top-levels had their origin at (0, 0) they would overlap and a
+  // click in the main window could be routed to a dialog. So each
+  // extra top-level gets its own far-away origin in a virtual screen
+  // space (popups are placed relative to their top-level).
+  const bool popup = (m_kind == WindowSpec::Kind::Menu || m_kind == WindowSpec::Kind::Popup ||
+                      m_kind == WindowSpec::Kind::Tooltip) &&
+                     m_parent;
+  if (!popup && !isMainWindowCandidate()) {
+    static int nextVirtualOrigin = 0;
+    m_origin = gfx::Point((1 + (nextVirtualOrigin++ % 1000)) * kVirtualOriginSpacing, 0);
+  }
+
   m_surface = wl_compositor_create_surface(wl->compositor());
   if (!m_surface)
     throw WindowCreationException("Cannot create a Wayland surface");
@@ -271,6 +287,14 @@ bool WindowWayland::wantsPopupRole() const
   return ((m_kind == WindowSpec::Kind::Menu || m_kind == WindowSpec::Kind::Popup ||
            m_kind == WindowSpec::Kind::Tooltip) &&
           m_parent && m_parent->m_xdgSurface);
+}
+
+gfx::Point WindowWayland::rootToplevelOrigin() const
+{
+  const WindowWayland* w = this;
+  while (w->m_xdgPopup && w->m_parent)
+    w = w->m_parent;
+  return w->m_origin;
 }
 
 WindowWayland* WindowWayland::rootToplevel()
@@ -426,10 +450,15 @@ os::ScreenRef WindowWayland::screen() const
     const auto& outputs = wl->outputs();
     for (size_t i = 0; i < outputs.size(); ++i) {
       if (outputs[i]->output == m_enteredOutputs.back())
-        return make_ref<ScreenWayland>(outputs[i].get(), i == 0);
+        return make_ref<ScreenWayland>(outputs[i].get(), i == 0, rootToplevelOrigin());
     }
   }
-  return System::instance()->primaryScreen();
+  // The screen in the virtual space of our top-level window (see the
+  // constructor), so apps keep popups of this window inside it.
+  return make_ref<ScreenWayland>(
+    (wl && !wl->outputs().empty() ? wl->outputs().front().get() : nullptr),
+    true,
+    rootToplevelOrigin());
 }
 
 os::ColorSpaceRef WindowWayland::colorSpace() const

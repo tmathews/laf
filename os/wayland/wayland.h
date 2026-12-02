@@ -140,6 +140,10 @@ public:
 
   // Outputs
   const std::vector<std::unique_ptr<OutputWayland>>& outputs() const { return m_outputs; }
+
+  // Virtual origins of our top-level windows other than (0,0) (see
+  // WindowWayland), where apps can find a copy of the screens.
+  std::vector<gfx::Point> virtualOrigins() const;
   OutputWayland* outputFromWlOutput(wl_output* output) const;
 
   // Keyboard state

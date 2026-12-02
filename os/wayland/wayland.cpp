@@ -682,6 +682,18 @@ void Wayland::addWindow(WindowWayland* window)
     m_mainWindow = window;
 }
 
+std::vector<gfx::Point> Wayland::virtualOrigins() const
+{
+  std::vector<gfx::Point> origins;
+  for (const WindowWayland* window : m_windows) {
+    const gfx::Point origin = window->rootToplevelOrigin();
+    if (origin != gfx::Point(0, 0) &&
+        std::find(origins.begin(), origins.end(), origin) == origins.end())
+      origins.push_back(origin);
+  }
+  return origins;
+}
+
 dev_t Wayland::preferredGpu() const
 {
   return (m_mainWindowDevice ? m_mainWindowDevice : m_defaultMainDevice);

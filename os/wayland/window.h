@@ -150,6 +150,15 @@ private:
   bool wantsPopupRole() const;
   xdg_positioner* makePositioner(const gfx::Rect& screenRect) const;
   WindowWayland* rootToplevel();
+
+public:
+  // Origin of our top-level window in the virtual screen space (0,0
+  // for the main window, far away for other top-levels).
+  gfx::Point rootToplevelOrigin() const;
+
+private:
+  // Distance between the virtual origins of our top-level windows
+  static constexpr int kVirtualOriginSpacing = 1 << 16;
   gfx::Size toPhysical(const gfx::Size& logical) const;
   gfx::Size toLogical(const gfx::Size& physical) const;
   void updateBufferScale();
