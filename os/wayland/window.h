@@ -105,6 +105,14 @@ public:
   const CursorRef& customCursor() const { return m_customCursor; }
   NativeCursor nativeCursorShape() const { return m_nativeCursorShape; }
 
+  // Used when something else (a Vulkan swapchain) commits the
+  // buffers of our wl_surface instead of our wl_shm buffers.
+  void setExternalPresenter(bool state);
+  bool hasExternalPresenter() const { return m_externalPresenter; }
+  // Must be called before the external presenter commits a frame
+  // (sets the viewport destination with fractional scales).
+  void prepareExternalCommit();
+
   // Listener callbacks
   void onSurfaceEnter(wl_output* output);
   void onSurfaceLeave(wl_output* output);
@@ -156,6 +164,7 @@ private:
   std::array<ShmBuffer, 3> m_buffers;
   gfx::Region m_damage; // Damage since the last commit (buffer pixels)
   bool m_needsCommit = false;
+  bool m_externalPresenter = false;
 
   std::string m_title;
   std::vector<wl_output*> m_enteredOutputs;

@@ -20,6 +20,9 @@
 #include "os/wayland/tablet.h"
 #include "os/wayland/text_input.h"
 #include "os/wayland/window.h"
+#if LAF_WAYLAND_VULKAN
+  #include "os/wayland/vulkan.h"
+#endif
 
 #include "cursor-shape-v1-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
@@ -427,6 +430,10 @@ Wayland::~Wayland()
     xkb_keymap_unref(m_xkbKeymap);
   if (m_xkbContext)
     xkb_context_unref(m_xkbContext);
+
+#if LAF_WAYLAND_VULKAN
+  VulkanDevice::destroy();
+#endif
 
   if (m_display) {
     wl_display_flush(m_display);

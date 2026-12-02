@@ -10,11 +10,23 @@
 
 #include "os/skia/skia_window_wayland.h"
 
+#include "base/log.h"
+
 #include "os/skia/skia_surface.h"
 
 #include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkImage.h"
+
+#if LAF_WAYLAND_VULKAN
+  #include "os/skia/skia_color_space.h"
+  #include "os/wayland/vulkan.h"
+  #include "os/wayland/wayland.h"
+
+  #include "include/core/SkSurface.h"
+  #include "include/gpu/GrDirectContext.h"
+  #include "include/gpu/ganesh/SkSurfaceGanesh.h"
+#endif
 
 namespace os {
 
@@ -22,6 +34,134 @@ SkiaWindowWayland::SkiaWindowWayland(const WindowSpec& spec) : Base(spec)
 {
   initColorSpace();
 }
+
+SkiaWindowWayland::~SkiaWindowWayland()
+{
+#if LAF_WAYLAND_VULKAN
+  // The swapchain must be destroyed before the wl_surface.
+  disableVulkan();
+#endif
+}
+
+#if LAF_WAYLAND_VULKAN
+
+Surface* SkiaWindowWayland::surface()
+{
+  return (m_vkActive ? m_vkSurface.get() : Base::surface());
+}
+
+GrDirectContext* SkiaWindowWayland::sk_grCtx() const
+{
+  if (m_vkActive) {
+    if (VulkanDevice* dev = VulkanDevice::get(nullptr))
+      return dev->grCtx();
+  }
+  return Base::sk_grCtx();
+}
+
+void SkiaWindowWayland::setGpuAcceleration(const bool state)
+{
+  Base::setGpuAcceleration(state);
+  if (state)
+    enableVulkan();
+  else
+    disableVulkan();
+}
+
+bool SkiaWindowWayland::enableVulkan()
+{
+  if (m_vkActive)
+    return true;
+
+  Wayland* wl = Wayland::instance();
+  VulkanDevice* dev = (wl ? VulkanDevice::get(wl->display()) : nullptr);
+  if (!dev)
+    return false;
+
+  m_swapchain = std::make_unique<VulkanSwapchain>(dev, wl->display(), wlSurface());
+  if (!m_swapchain->isValid()) {
+    m_swapchain.reset();
+    return false;
+  }
+
+  m_vkActive = true;
+  if (!createVulkanSurface()) {
+    disableVulkan();
+    return false;
+  }
+  setExternalPresenter(true);
+
+  // Repaint everything in the new surface
+  Event ev;
+  ev.setType(Event::ResizeWindow);
+  ev.setWindow(AddRef(this));
+  queue_event(ev);
+  return true;
+}
+
+void SkiaWindowWayland::disableVulkan()
+{
+  if (!m_vkActive && !m_swapchain)
+    return;
+  m_vkActive = false;
+  m_vkSurface.reset();
+  m_vkSkSurface.reset();
+  m_swapchain.reset();
+  setExternalPresenter(false);
+}
+
+bool SkiaWindowWayland::createVulkanSurface()
+{
+  VulkanDevice* dev = VulkanDevice::get(nullptr);
+  if (!dev)
+    return false;
+
+  const gfx::Size sz = clientSize();
+  const int w = std::max(1, sz.w / scale());
+  const int h = std::max(1, sz.h / scale());
+
+  sk_sp<SkColorSpace> cs;
+  if (auto osCs = colorSpace())
+    cs = static_cast<SkiaColorSpace*>(osCs.get())->skColorSpace();
+
+  const SkImageInfo info = SkImageInfo::MakeN32Premul(w, h, cs);
+  m_vkSkSurface = SkSurfaces::RenderTarget(dev->grCtx(), skgpu::Budgeted::kNo, info);
+  if (!m_vkSkSurface)
+    return false;
+  m_vkSurface = make_ref<SkiaSurface>(m_vkSkSurface);
+  return true;
+}
+
+void SkiaWindowWayland::onResize(const gfx::Size& sz)
+{
+  if (m_vkActive && !createVulkanSurface())
+    disableVulkan();
+  Base::onResize(sz);
+}
+
+void SkiaWindowWayland::invalidateRegion(const gfx::Region& rgn)
+{
+  // With Vulkan the whole surface is presented in swapBuffers()
+  if (!m_vkActive)
+    Base::invalidateRegion(rgn);
+}
+
+void SkiaWindowWayland::swapBuffers()
+{
+  if (!m_vkActive || !m_swapchain || !m_vkSkSurface) {
+    Base::swapBuffers();
+    return;
+  }
+  prepareExternalCommit();
+  if (!m_swapchain->present(m_vkSkSurface.get(), scale(), clientSize(), isTransparent())) {
+    // Go back to wl_shm if the swapchain cannot be used
+    LOG(ERROR, "VK: Presentation failed, using wl_shm\n");
+    disableVulkan();
+    Base::onResize(clientSize());
+  }
+}
+
+#endif // LAF_WAYLAND_VULKAN
 
 void SkiaWindowWayland::onPaint(uint8_t* pixels,
                                 const int stride,

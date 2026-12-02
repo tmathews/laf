@@ -892,8 +892,41 @@ void WindowWayland::invalidateRegion(const gfx::Region& rgn)
   requestPresent();
 }
 
+void WindowWayland::setExternalPresenter(const bool state)
+{
+  if (m_externalPresenter == state)
+    return;
+  m_externalPresenter = state;
+
+  if (state) {
+    if (m_frameCallback) {
+      wl_callback_destroy(m_frameCallback);
+      m_frameCallback = nullptr;
+    }
+  }
+  else {
+    // Our wl_shm buffers don't have the latest pixels.
+    for (auto& buf : m_buffers) {
+      if (buf.buffer())
+        buf.stale = gfx::Region(gfx::Rect(buf.size()));
+    }
+    m_damage = gfx::Region(gfx::Rect(m_size));
+    requestPresent();
+  }
+}
+
+void WindowWayland::prepareExternalCommit()
+{
+  if (m_viewport)
+    wp_viewport_set_destination(m_viewport, m_logicalSize.w, m_logicalSize.h);
+  m_needsCommit = false;
+  m_damage.clear();
+}
+
 void WindowWayland::requestPresent()
 {
+  if (m_externalPresenter)
+    return;
   // Wait for the frame callback: the compositor tells us when it's a
   // good time to draw the next frame. This also throttles the drawing
   // to the monitor refresh rate.
