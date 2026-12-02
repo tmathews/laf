@@ -19,6 +19,20 @@ class Window;
 class WindowSpec {
 public:
   // Position of the window by default
+  // What the window is used for. Platforms where the app cannot place
+  // windows by itself (Wayland) need to know it to create the right
+  // kind of native surface (e.g. a menu is positioned relative to its
+  // parent window and is closed when clicking outside). Other
+  // platforms ignore it.
+  enum class Kind {
+    Normal,  // A regular top-level window
+    Dialog,  // A dialog of the parent window
+    Utility, // A floating tool window of the parent window
+    Menu,    // A menu (or submenu) that grabs the input
+    Popup,   // A popup (e.g. a combobox list) that grabs the input
+    Tooltip, // A tooltip (doesn't take the input)
+  };
+
   enum class Position {
     Default,     // Default position selected by the OS (e.g. on Windows it is CW_USEDEFAULT)
     Frame,       // Position the window in the exact frame() coordinates
@@ -34,6 +48,9 @@ public:
     , m_scale(scale)
   {
   }
+
+  Kind kind() const { return m_kind; }
+  void kind(const Kind k) { m_kind = k; }
 
   Position position() const { return m_position; }
   bool titled() const { return m_titled; }
@@ -79,6 +96,7 @@ public:
   void screen(const ScreenRef& screen) { m_screen = screen; }
 
 private:
+  Kind m_kind = Kind::Normal;
   Position m_position = Position::Default;
   bool m_titled = true;
   bool m_borderless = false;
