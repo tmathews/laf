@@ -34,7 +34,10 @@ struct wl_seat;
 struct wl_shm;
 struct wl_surface;
 struct xdg_wm_base;
+struct xkb_compose_state;
+struct xkb_compose_table;
 struct xkb_context;
+struct zwp_text_input_manager_v3;
 struct xkb_keymap;
 struct xkb_state;
 struct zxdg_decoration_manager_v1;
@@ -50,6 +53,7 @@ namespace os {
 class CursorWayland;
 class DataDeviceWayland;
 class TabletWayland;
+class TextInputWayland;
 class WindowWayland;
 
 // A wl_output as advertised by the compositor.
@@ -129,6 +133,10 @@ public:
   uint32_t lastInputSerial() const { return m_lastInputSerial; }
   void setLastInputSerial(uint32_t serial) { m_lastInputSerial = serial; }
 
+  // A text field got/lost the focus (enables dead keys/compose and
+  // the input method).
+  void setTextInput(WindowWayland* window, bool state, const gfx::Point& caretPos);
+
   // Last known pointer position in buffer pixels of the window
   // that has (or had) the pointer. As windows have their origin at
   // (0, 0), this is the "screen" position for laf.
@@ -187,7 +195,13 @@ private:
 
   void releasePointer();
   void releaseKeyboard();
-  void queueKeyEvent(Event::Type type, uint32_t keycode, int repeat);
+  void queueKeyEvent(Event::Type type,
+                     uint32_t keycode,
+                     int repeat,
+                     int unicodeChar = -1,
+                     bool deadKey = false);
+  bool handleCompose(uint32_t keycode, uint32_t keysym);
+  void resetCompose();
   void stopRepeat();
   void setTargetSurface(const CursorTarget& target,
                         wl_surface* surface,
@@ -245,6 +259,11 @@ private:
   xkb_context* m_xkbContext = nullptr;
   xkb_keymap* m_xkbKeymap = nullptr;
   xkb_state* m_xkbState = nullptr;
+  xkb_compose_table* m_composeTable = nullptr;
+  xkb_compose_state* m_composeState = nullptr;
+  bool m_textInput = false;
+  zwp_text_input_manager_v3* m_textInputManager = nullptr;
+  std::unique_ptr<TextInputWayland> m_textInputIME;
   std::set<KeyScancode> m_pressedScancodes;
   bool m_spaceBarIsPressed = false;
   int32_t m_repeatRate = 25;   // Keys per second

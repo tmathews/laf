@@ -57,6 +57,7 @@ elseif(LAF_LINUX_BACKEND STREQUAL "wayland")
     wayland/shm_buffer.cpp
     wayland/system.cpp
     wayland/tablet.cpp
+    wayland/text_input.cpp
     wayland/wayland.cpp
     wayland/window.cpp)
 else()
@@ -164,6 +165,7 @@ elseif(LAF_LINUX_BACKEND STREQUAL "wayland")
     "stable/xdg-shell/xdg-shell.xml"
     "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml"
     "unstable/xdg-output/xdg-output-unstable-v1.xml"
+    "unstable/text-input/text-input-unstable-v3.xml"
     "staging/cursor-shape/cursor-shape-v1.xml"
     "stable/viewporter/viewporter.xml"
     "staging/fractional-scale/fractional-scale-v1.xml"

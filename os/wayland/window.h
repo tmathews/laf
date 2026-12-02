@@ -81,7 +81,7 @@ public:
   void performWindowAction(WindowAction action, const Event* event) override;
   NativeHandle nativeHandle() const override { return (NativeHandle)m_surface; }
 
-  void setTextInput(bool state, const gfx::Point& screenCaretPos = {}) { g_textInput = state; }
+  void setTextInput(bool state, const gfx::Point& screenCaretPos = {});
   static bool textInput() { return g_textInput; }
 
   // Used by the Wayland seat code (wayland.cpp)

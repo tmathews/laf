@@ -12,16 +12,19 @@
 
 #include "base/debug.h"
 #include "base/log.h"
+#include "base/string.h"
 #include "os/event_queue.h"
 #include "os/wayland/cursor.h"
 #include "os/wayland/data_device.h"
 #include "os/wayland/keys.h"
 #include "os/wayland/tablet.h"
+#include "os/wayland/text_input.h"
 #include "os/wayland/window.h"
 
 #include "cursor-shape-v1-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
 #include "tablet-v2-client-protocol.h"
+#include "text-input-unstable-v3-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
@@ -33,6 +36,7 @@
 #include <unistd.h>
 #include <wayland-client.h>
 #include <wayland-cursor.h>
+#include <xkbcommon/xkbcommon-compose.h>
 #include <xkbcommon/xkbcommon.h>
 
 #include <algorithm>
@@ -272,6 +276,38 @@ const char* get_cursor_theme_name(const NativeCursor cursor)
   }
 }
 
+// Spacing character shown for a dead key while composing (e.g. the
+// acute accent while waiting for the vowel).
+int get_dead_key_char(const xkb_keysym_t sym)
+{
+  switch (sym) {
+    case XKB_KEY_dead_grave:       return 0x60;  // `
+    case XKB_KEY_dead_acute:       return 0xB4;  // ´
+    case XKB_KEY_dead_circumflex:  return 0x5E;  // ^
+    case XKB_KEY_dead_tilde:       return 0x7E;  // ~
+    case XKB_KEY_dead_macron:      return 0xAF;  // ¯
+    case XKB_KEY_dead_breve:       return 0x2D8; // ˘
+    case XKB_KEY_dead_abovedot:    return 0x2D9; // ˙
+    case XKB_KEY_dead_diaeresis:   return 0xA8;  // ¨
+    case XKB_KEY_dead_abovering:   return 0x2DA; // ˚
+    case XKB_KEY_dead_doubleacute: return 0x2DD; // ˝
+    case XKB_KEY_dead_caron:       return 0x2C7; // ˇ
+    case XKB_KEY_dead_cedilla:     return 0xB8;  // ¸
+    case XKB_KEY_dead_ogonek:      return 0x2DB; // ˛
+  }
+  return 0;
+}
+
+std::string get_locale()
+{
+  for (const char* var : { "LC_ALL", "LC_CTYPE", "LANG" }) {
+    const char* value = getenv(var);
+    if (value && *value)
+      return value;
+  }
+  return "C";
+}
+
 } // anonymous namespace
 
 double OutputWayland::scaleFactor() const
@@ -334,6 +370,9 @@ Wayland::~Wayland()
   m_dataDevice.reset();
   if (m_dataDeviceManager)
     wl_data_device_manager_destroy(m_dataDeviceManager);
+  m_textInputIME.reset();
+  if (m_textInputManager)
+    zwp_text_input_manager_v3_destroy(m_textInputManager);
   m_tablet.reset();
   if (m_tabletManager)
     zwp_tablet_manager_v2_destroy(m_tabletManager);
@@ -375,6 +414,10 @@ Wayland::~Wayland()
   if (m_registry)
     wl_registry_destroy(m_registry);
 
+  if (m_composeState)
+    xkb_compose_state_unref(m_composeState);
+  if (m_composeTable)
+    xkb_compose_table_unref(m_composeTable);
   if (m_xkbState)
     xkb_state_unref(m_xkbState);
   if (m_xkbKeymap)
@@ -399,6 +442,15 @@ bool Wayland::init()
   }
 
   m_xkbContext = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+  if (m_xkbContext) {
+    // Compose sequences (dead keys and the Compose key) from the
+    // user's locale (and ~/.XCompose).
+    m_composeTable = xkb_compose_table_new_from_locale(m_xkbContext,
+                                                       get_locale().c_str(),
+                                                       XKB_COMPOSE_COMPILE_NO_FLAGS);
+    if (m_composeTable)
+      m_composeState = xkb_compose_state_new(m_composeTable, XKB_COMPOSE_STATE_NO_FLAGS);
+  }
   m_repeatFd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 
   m_registry = wl_display_get_registry(m_display);
@@ -415,6 +467,10 @@ bool Wayland::init()
   }
 
   m_cursorSurface = wl_compositor_create_surface(m_compositor);
+
+  // Input methods
+  if (m_textInputManager && m_seat)
+    m_textInputIME = std::make_unique<TextInputWayland>(this, m_textInputManager, m_seat);
 
   // Pen tablets
   if (m_tabletManager && m_seat)
@@ -462,6 +518,10 @@ void Wayland::onGlobal(wl_registry* registry,
 
   if (std::strcmp(iface, wl_compositor_interface.name) == 0) {
     m_compositor = static_cast<wl_compositor*>(bind(&wl_compositor_interface, kCompositorVersion));
+  }
+  else if (std::strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0) {
+    m_textInputManager = static_cast<zwp_text_input_manager_v3*>(
+      bind(&zwp_text_input_manager_v3_interface, 1));
   }
   else if (std::strcmp(iface, zwp_tablet_manager_v2_interface.name) == 0) {
     // Version 1 is enough (v2 adds pad dials and the tablet bus type).
@@ -572,6 +632,8 @@ WindowWayland* Wayland::windowFromSurface(wl_surface* surface) const
 
 void Wayland::forgetWindowFocus(WindowWayland* window)
 {
+  if (m_textInputIME)
+    m_textInputIME->forgetWindow(window);
   if (m_tablet)
     m_tablet->forgetWindow(window);
   if (m_lastPointerWindow == window)
@@ -1014,6 +1076,7 @@ void Wayland::onKeyboardEnter(const uint32_t serial,
 void Wayland::onKeyboardLeave(const uint32_t serial, wl_surface* surface)
 {
   stopRepeat();
+  resetCompose();
   m_pressedScancodes.clear();
   m_spaceBarIsPressed = false;
 
@@ -1037,7 +1100,63 @@ void Wayland::onKeyboardLeave(const uint32_t serial, wl_surface* surface)
   }
 }
 
-void Wayland::queueKeyEvent(const Event::Type type, const uint32_t keycode, const int repeat)
+void Wayland::setTextInput(WindowWayland* window, const bool state, const gfx::Point& caretPos)
+{
+  if (m_textInput != state)
+    resetCompose();
+  m_textInput = state;
+  if (m_textInputIME)
+    m_textInputIME->setState(window, state, caretPos);
+}
+
+void Wayland::resetCompose()
+{
+  if (m_composeState)
+    xkb_compose_state_reset(m_composeState);
+}
+
+// Returns true if the key was consumed by a compose sequence.
+bool Wayland::handleCompose(const uint32_t keycode, const uint32_t keysym)
+{
+  // Only in text fields: in other cases keys are shortcuts.
+  if (!m_textInput || !m_composeState)
+    return false;
+
+  if (xkb_compose_state_feed(m_composeState, keysym) == XKB_COMPOSE_FEED_IGNORED)
+    return false; // E.g. modifier keys
+
+  switch (xkb_compose_state_get_status(m_composeState)) {
+    case XKB_COMPOSE_NOTHING: return false;
+
+    case XKB_COMPOSE_COMPOSING:
+      // Show the dead key (selected) in the text field until the
+      // sequence is completed.
+      if (const int chr = get_dead_key_char(keysym))
+        queueKeyEvent(Event::KeyDown, keycode, 0, chr, true);
+      return true;
+
+    case XKB_COMPOSE_COMPOSED: {
+      char buf[64];
+      const int n = xkb_compose_state_get_utf8(m_composeState, buf, sizeof(buf));
+      xkb_compose_state_reset(m_composeState);
+      if (n > 0) {
+        for (const wchar_t chr :
+             base::from_utf8(std::string(buf, std::min<size_t>(n, sizeof(buf) - 1))))
+          queueKeyEvent(Event::KeyDown, keycode, 0, int(chr));
+      }
+      return true;
+    }
+
+    case XKB_COMPOSE_CANCELLED: xkb_compose_state_reset(m_composeState); return true;
+  }
+  return false;
+}
+
+void Wayland::queueKeyEvent(const Event::Type type,
+                            const uint32_t keycode,
+                            const int repeat,
+                            const int unicodeChar,
+                            const bool deadKey)
 {
   if (!m_keyboardFocus || !m_xkbState || !m_xkbKeymap)
     return;
@@ -1065,7 +1184,11 @@ void Wayland::queueKeyEvent(const Event::Type type, const uint32_t keycode, cons
   ev.setScancode(scancode);
   ev.setRepeat(repeat);
 
-  if (type == Event::KeyDown) {
+  if (unicodeChar >= 0) {
+    ev.setUnicodeChar(unicodeChar);
+    ev.setDeadKey(deadKey);
+  }
+  else if (type == Event::KeyDown) {
     const uint32_t unicode = xkb_state_key_get_utf32(m_xkbState, keycode);
     if (unicode)
       ev.setUnicodeChar(unicode);
@@ -1104,7 +1227,8 @@ void Wayland::onKeyboardKey(const uint32_t serial, const uint32_t key, const uin
   if (sym == XKB_KEY_space)
     m_spaceBarIsPressed = pressed;
 
-  queueKeyEvent(pressed ? Event::KeyDown : Event::KeyUp, keycode, 0);
+  if (!pressed || !handleCompose(keycode, sym))
+    queueKeyEvent(pressed ? Event::KeyDown : Event::KeyUp, keycode, 0);
 
   // Key repeat is done by the client on Wayland.
   if (pressed) {

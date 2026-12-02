@@ -366,6 +366,15 @@ gfx::Rect WindowWayland::restoredFrame() const
   return gfx::Rect(m_restoredSize);
 }
 
+void WindowWayland::setTextInput(const bool state, const gfx::Point& screenCaretPos)
+{
+  g_textInput = state;
+  // Windows have their origin at (0, 0), so the "screen" position is
+  // the position in the window (buffer pixels).
+  if (Wayland* wl = Wayland::instance())
+    wl->setTextInput(this, state, screenCaretPos);
+}
+
 void WindowWayland::setMousePosition(const gfx::Point& position)
 {
   // Not possible on Wayland without pointer-warp-v1 (TODO).

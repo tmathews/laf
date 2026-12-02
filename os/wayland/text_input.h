@@ -1,0 +1,63 @@
+// LAF OS Library
+// Copyright (C) 2026  Thomas Mathews
+//
+// This file is released under the terms of the MIT license.
+// Read LICENSE.txt for more information.
+
+#ifndef OS_WAYLAND_TEXT_INPUT_INCLUDED
+#define OS_WAYLAND_TEXT_INPUT_INCLUDED
+#pragma once
+
+#include "gfx/point.h"
+
+#include <cstdint>
+#include <string>
+
+struct wl_seat;
+struct wl_surface;
+struct zwp_text_input_manager_v3;
+struct zwp_text_input_v3;
+
+namespace os {
+
+class Wayland;
+class WindowWayland;
+
+// Input methods (IME) through text-input-v3: when a text field has the
+// focus we enable the text input and tell the compositor where the
+// caret is (to show the candidates window there), and the committed
+// text is received as KeyDown events with unicode characters.
+//
+// TODO Show the preedit (pre-edit) text in the text field.
+class TextInputWayland {
+public:
+  TextInputWayland(Wayland* wl, zwp_text_input_manager_v3* manager, wl_seat* seat);
+  ~TextInputWayland();
+
+  // Called when a text field gets/loses the focus. caretPos is in
+  // buffer pixels relative to the window.
+  void setState(WindowWayland* window, bool enabled, const gfx::Point& caretPos);
+  void forgetWindow(WindowWayland* window);
+
+  // Listener callbacks
+  void onEnter(wl_surface* surface);
+  void onLeave(wl_surface* surface);
+  void onCommitString(const char* text);
+  void onDone(uint32_t serial);
+
+private:
+  void apply();
+
+  Wayland* m_wl;
+  zwp_text_input_v3* m_textInput = nullptr;
+  WindowWayland* m_focus = nullptr;  // Window with the text-input focus
+  WindowWayland* m_window = nullptr; // Window where a text field is active
+  bool m_wanted = false;             // A text field is active
+  bool m_enabled = false;            // We sent enable()
+  gfx::Point m_caretPos;
+  std::string m_pendingCommit;
+};
+
+} // namespace os
+
+#endif
