@@ -56,6 +56,7 @@ elseif(LAF_LINUX_BACKEND STREQUAL "wayland")
     wayland/keys.cpp
     wayland/shm_buffer.cpp
     wayland/system.cpp
+    wayland/tablet.cpp
     wayland/wayland.cpp
     wayland/window.cpp)
 else()

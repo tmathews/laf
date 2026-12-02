@@ -16,10 +16,12 @@
 #include "os/wayland/cursor.h"
 #include "os/wayland/data_device.h"
 #include "os/wayland/keys.h"
+#include "os/wayland/tablet.h"
 #include "os/wayland/window.h"
 
 #include "cursor-shape-v1-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
+#include "tablet-v2-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
@@ -332,6 +334,9 @@ Wayland::~Wayland()
   m_dataDevice.reset();
   if (m_dataDeviceManager)
     wl_data_device_manager_destroy(m_dataDeviceManager);
+  m_tablet.reset();
+  if (m_tabletManager)
+    zwp_tablet_manager_v2_destroy(m_tabletManager);
 
   releasePointer();
   releaseKeyboard();
@@ -411,6 +416,10 @@ bool Wayland::init()
 
   m_cursorSurface = wl_compositor_create_surface(m_compositor);
 
+  // Pen tablets
+  if (m_tabletManager && m_seat)
+    m_tablet = std::make_unique<TabletWayland>(this, m_tabletManager, m_seat);
+
   // Clipboard and drag & drop
   if (m_dataDeviceManager && m_seat) {
     m_dataDevice = std::make_unique<DataDeviceWayland>(this, m_dataDeviceManager, m_seat);
@@ -453,6 +462,11 @@ void Wayland::onGlobal(wl_registry* registry,
 
   if (std::strcmp(iface, wl_compositor_interface.name) == 0) {
     m_compositor = static_cast<wl_compositor*>(bind(&wl_compositor_interface, kCompositorVersion));
+  }
+  else if (std::strcmp(iface, zwp_tablet_manager_v2_interface.name) == 0) {
+    // Version 1 is enough (v2 adds pad dials and the tablet bus type).
+    m_tabletManager = static_cast<zwp_tablet_manager_v2*>(
+      bind(&zwp_tablet_manager_v2_interface, 1));
   }
   else if (std::strcmp(iface, wl_data_device_manager_interface.name) == 0) {
     m_dataDeviceManager = static_cast<wl_data_device_manager*>(
@@ -558,6 +572,8 @@ WindowWayland* Wayland::windowFromSurface(wl_surface* surface) const
 
 void Wayland::forgetWindowFocus(WindowWayland* window)
 {
+  if (m_tablet)
+    m_tablet->forgetWindow(window);
   if (m_lastPointerWindow == window)
     m_lastPointerWindow = nullptr;
   if (m_pointerFocus == window)
@@ -798,35 +814,64 @@ gfx::Point Wayland::pointerPosition() const
 
 void Wayland::updateCursor(WindowWayland* window)
 {
-  if (!m_pointer || !window || window != m_pointerFocus)
+  if (!window)
     return;
 
+  if (m_pointer && window == m_pointerFocus) {
+    CursorTarget target;
+    target.pointer = m_pointer;
+    target.shapeDevice = m_cursorShapeDevice;
+    target.surface = m_cursorSurface;
+    target.serial = m_pointerEnterSerial;
+    applyCursor(window, target);
+  }
+
+  if (m_tablet)
+    m_tablet->updateCursor(window);
+}
+
+void Wayland::applyCursor(WindowWayland* window, const CursorTarget& target)
+{
   const int scale = window->cursorScale();
 
   if (window->hasCustomCursor()) {
-    setCustomCursor(static_cast<CursorWayland*>(window->customCursor().get()), scale);
+    setCustomCursor(target, static_cast<CursorWayland*>(window->customCursor().get()), scale);
     return;
   }
 
   const NativeCursor cursor = window->nativeCursorShape();
   if (cursor == NativeCursor::Hidden) {
-    wl_pointer_set_cursor(m_pointer, m_pointerEnterSerial, nullptr, 0, 0);
+    setTargetSurface(target, nullptr, 0, 0);
     return;
   }
 
-  if (m_cursorShapeDevice) {
-    wp_cursor_shape_device_v1_set_shape(m_cursorShapeDevice,
-                                        m_pointerEnterSerial,
+  if (target.shapeDevice) {
+    wp_cursor_shape_device_v1_set_shape(target.shapeDevice,
+                                        target.serial,
                                         get_cursor_shape(cursor));
     return;
   }
 
-  if (!setThemeCursor(cursor, scale) && cursor != NativeCursor::Arrow)
-    setThemeCursor(NativeCursor::Arrow, scale);
+  if (!setThemeCursor(target, cursor, scale) && cursor != NativeCursor::Arrow)
+    setThemeCursor(target, NativeCursor::Arrow, scale);
 }
 
-bool Wayland::setThemeCursor(const NativeCursor cursor, const int scale)
+void Wayland::setTargetSurface(const CursorTarget& target,
+                               wl_surface* surface,
+                               const int32_t hotspotX,
+                               const int32_t hotspotY)
 {
+  if (target.pointer)
+    wl_pointer_set_cursor(target.pointer, target.serial, surface, hotspotX, hotspotY);
+  else if (target.tool)
+    zwp_tablet_tool_v2_set_cursor(target.tool, target.serial, surface, hotspotX, hotspotY);
+}
+
+bool Wayland::setThemeCursor(const CursorTarget& target, const NativeCursor cursor, const int scale)
+{
+  if (!target.surface)
+    return false;
+
   if (!m_cursorTheme || m_cursorThemeScale != scale) {
     if (m_cursorTheme)
       wl_cursor_theme_destroy(m_cursorTheme);
@@ -852,36 +897,41 @@ bool Wayland::setThemeCursor(const NativeCursor cursor, const int scale)
   if (!buffer)
     return false;
 
-  wl_pointer_set_cursor(m_pointer,
-                        m_pointerEnterSerial,
-                        m_cursorSurface,
-                        int32_t(image->hotspot_x) / scale,
-                        int32_t(image->hotspot_y) / scale);
-  wl_surface_set_buffer_scale(m_cursorSurface, scale);
-  wl_surface_attach(m_cursorSurface, buffer, 0, 0);
-  wl_surface_damage_buffer(m_cursorSurface, 0, 0, int32_t(image->width), int32_t(image->height));
-  wl_surface_commit(m_cursorSurface);
+  setTargetSurface(target,
+                   target.surface,
+                   int32_t(image->hotspot_x) / scale,
+                   int32_t(image->hotspot_y) / scale);
+  wl_surface_set_buffer_scale(target.surface, scale);
+  wl_surface_attach(target.surface, buffer, 0, 0);
+  wl_surface_damage_buffer(target.surface, 0, 0, int32_t(image->width), int32_t(image->height));
+  wl_surface_commit(target.surface);
   return true;
 }
 
-void Wayland::setCustomCursor(CursorWayland* cursor, const int scale)
+void Wayland::setCustomCursor(const CursorTarget& target, CursorWayland* cursor, const int scale)
 {
   ShmBuffer& buf = cursor->buffer();
-  if (!buf.buffer())
+  if (!buf.buffer() || !target.surface)
     return;
 
   // The buffer size must be a multiple of the buffer scale.
   const int bufferScale = (buf.size().w % scale == 0 && buf.size().h % scale == 0 ? scale : 1);
 
-  wl_pointer_set_cursor(m_pointer,
-                        m_pointerEnterSerial,
-                        m_cursorSurface,
-                        cursor->hotspot().x / bufferScale,
-                        cursor->hotspot().y / bufferScale);
-  wl_surface_set_buffer_scale(m_cursorSurface, bufferScale);
-  wl_surface_attach(m_cursorSurface, buf.buffer(), 0, 0);
-  wl_surface_damage_buffer(m_cursorSurface, 0, 0, buf.size().w, buf.size().h);
-  wl_surface_commit(m_cursorSurface);
+  setTargetSurface(target,
+                   target.surface,
+                   cursor->hotspot().x / bufferScale,
+                   cursor->hotspot().y / bufferScale);
+  wl_surface_set_buffer_scale(target.surface, bufferScale);
+  wl_surface_attach(target.surface, buf.buffer(), 0, 0);
+  wl_surface_damage_buffer(target.surface, 0, 0, buf.size().w, buf.size().h);
+  wl_surface_commit(target.surface);
+}
+
+void Wayland::setLastPointerPosition(WindowWayland* window, const int32_t x, const int32_t y)
+{
+  m_lastPointerWindow = window;
+  m_pointerX = x;
+  m_pointerY = y;
 }
 
 // ---------------------------------------------------------------------

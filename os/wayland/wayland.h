@@ -21,6 +21,8 @@
 
 struct wl_buffer;
 struct wl_compositor;
+struct zwp_tablet_manager_v2;
+struct zwp_tablet_tool_v2;
 struct wl_data_device_manager;
 struct wl_cursor_theme;
 struct wl_display;
@@ -47,6 +49,7 @@ namespace os {
 
 class CursorWayland;
 class DataDeviceWayland;
+class TabletWayland;
 class WindowWayland;
 
 // A wl_output as advertised by the compositor.
@@ -124,15 +127,31 @@ public:
   // Serial of the latest input event (button press/key press), used
   // to start interactive moves/resizes.
   uint32_t lastInputSerial() const { return m_lastInputSerial; }
+  void setLastInputSerial(uint32_t serial) { m_lastInputSerial = serial; }
 
   // Last known pointer position in buffer pixels of the window
   // that has (or had) the pointer. As windows have their origin at
   // (0, 0), this is the "screen" position for laf.
   gfx::Point pointerPosition() const;
 
-  // Updates the pointer cursor if the given window has the pointer
-  // focus.
+  // Updates the pointer cursor (and the tablet tools cursors) if the
+  // given window has the pointer focus.
   void updateCursor(WindowWayland* window);
+
+  // Where a cursor is set: the pointer or a tablet tool.
+  struct CursorTarget {
+    wl_pointer* pointer = nullptr;
+    zwp_tablet_tool_v2* tool = nullptr;
+    wp_cursor_shape_device_v1* shapeDevice = nullptr;
+    wl_surface* surface = nullptr; // Surface for the cursor image
+    uint32_t serial = 0;
+  };
+  void applyCursor(WindowWayland* window, const CursorTarget& target);
+  wp_cursor_shape_manager_v1* cursorShapeManager() const { return m_cursorShapeManager; }
+
+  // Used by tablet tools to update the position returned by
+  // pointerPosition().
+  void setLastPointerPosition(WindowWayland* window, int32_t x, int32_t y);
 
   // Called when the window is being destroyed and has the
   // pointer/keyboard focus.
@@ -170,9 +189,12 @@ private:
   void releaseKeyboard();
   void queueKeyEvent(Event::Type type, uint32_t keycode, int repeat);
   void stopRepeat();
-  void setNativeCursorShape(NativeCursor cursor);
-  bool setThemeCursor(NativeCursor cursor, int scale);
-  void setCustomCursor(CursorWayland* cursor, int scale);
+  void setTargetSurface(const CursorTarget& target,
+                        wl_surface* surface,
+                        int32_t hotspotX,
+                        int32_t hotspotY);
+  bool setThemeCursor(const CursorTarget& target, NativeCursor cursor, int scale);
+  void setCustomCursor(const CursorTarget& target, CursorWayland* cursor, int scale);
 
   wl_display* m_display = nullptr;
   wl_registry* m_registry = nullptr;
@@ -183,6 +205,8 @@ private:
   uint32_t m_seatVersion = 0;
   zxdg_decoration_manager_v1* m_decorationManager = nullptr;
   wl_data_device_manager* m_dataDeviceManager = nullptr;
+  zwp_tablet_manager_v2* m_tabletManager = nullptr;
+  std::unique_ptr<TabletWayland> m_tablet;
   std::unique_ptr<DataDeviceWayland> m_dataDevice;
   wp_cursor_shape_manager_v1* m_cursorShapeManager = nullptr;
   wp_viewporter* m_viewporter = nullptr;
