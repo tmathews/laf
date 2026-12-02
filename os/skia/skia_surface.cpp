@@ -849,22 +849,18 @@ const SkImage* SkiaSurface::getOrCreateTextureImage() const
 
 bool SkiaSurface::uploadBitmapAsTexture() const
 {
-  SkImageInfo ii = m_bitmap.info();
-  sk_sp<SkImage> image = m_bitmap.asImage();
-
   // TODO use the window of this surface
   Window* win = System::instance()->defaultWindow();
 
-  GrBackendTexture texture;
-  SkImages::BackendTextureReleaseProc proc;
-  SkImages::GetBackendTextureFromImage(win->sk_grCtx(), image, &texture, &proc);
-
-  m_image = SkImages::BorrowTextureFrom(win->sk_grCtx(),
-                                        texture,
-                                        kTopLeft_GrSurfaceOrigin,
-                                        ii.colorType(),
-                                        ii.alphaType(),
-                                        nullptr);
+  // Let Skia own the texture (budgeted in its resource cache, freed
+  // with the image). GetBackendTextureFromImage() + BorrowTextureFrom()
+  // flushed the context on each upload and leaked the texture (its
+  // release proc was never called), which made the first frames very
+  // slow (thousands of uploads) and leaked GPU memory.
+  m_image = SkImages::TextureFromImage(win->sk_grCtx(),
+                                       m_bitmap.asImage(),
+                                       skgpu::Mipmapped::kNo,
+                                       skgpu::Budgeted::kYes);
 
   if (m_image)
     m_cachedGen = m_bitmap.getGenerationID();
