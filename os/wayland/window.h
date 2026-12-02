@@ -18,6 +18,7 @@
 #include "os/screen.h"
 #include "os/wayland/shm_buffer.h"
 #include "os/window.h"
+#include "os/window_spec.h"
 
 #include <array>
 #include <cstdint>
@@ -31,6 +32,9 @@ struct wl_surface;
 struct xdg_surface;
 struct xdg_toplevel;
 struct zxdg_toplevel_decoration_v1;
+struct xdg_dialog_v1;
+struct xdg_popup;
+struct xdg_positioner;
 struct wp_fractional_scale_v1;
 struct wp_viewport;
 
@@ -92,6 +96,9 @@ public:
   // Integer scale for the cursor images.
   int cursorScale() const;
   gfx::Point surfaceToBuffer(int32_t fixedX, int32_t fixedY) const;
+  // Position in the coordinate space of our top-level window (popups
+  // have an origin inside it, top-levels have their origin at 0,0).
+  gfx::Point surfaceToScreen(int32_t fixedX, int32_t fixedY) const;
   gfx::Point surfaceToLaf(int32_t fixedX, int32_t fixedY) const;
   void queueMouseEvent(Event& ev);
   bool hasCustomCursor() const { return m_customCursor != nullptr; }
@@ -106,6 +113,8 @@ public:
   void onXdgSurfaceConfigure(uint32_t serial);
   void onToplevelConfigure(int32_t width, int32_t height, const std::vector<uint32_t>& states);
   void onToplevelClose();
+  void onPopupConfigure(int32_t x, int32_t y, int32_t width, int32_t height);
+  void onPopupDone();
   void onFrameDone();
 
 protected:
@@ -121,6 +130,9 @@ private:
   void createRole();
   void destroyRole();
   bool isFractional() const { return m_viewport != nullptr; }
+  bool wantsPopupRole() const;
+  xdg_positioner* makePositioner(const gfx::Rect& screenRect) const;
+  WindowWayland* rootToplevel();
   gfx::Size toPhysical(const gfx::Size& logical) const;
   gfx::Size toLogical(const gfx::Size& physical) const;
   void updateBufferScale();
@@ -134,6 +146,8 @@ private:
   wl_surface* m_surface = nullptr;
   xdg_surface* m_xdgSurface = nullptr;
   xdg_toplevel* m_xdgToplevel = nullptr;
+  xdg_popup* m_xdgPopup = nullptr;
+  xdg_dialog_v1* m_xdgDialog = nullptr;
   zxdg_toplevel_decoration_v1* m_decoration = nullptr;
   wp_viewport* m_viewport = nullptr;
   wp_fractional_scale_v1* m_fractionalScale = nullptr;
@@ -166,6 +180,12 @@ private:
   bool m_pendingSuspended = false;
   bool m_transparent = false;
   bool m_borderless = false;
+  bool m_modal = false;
+  WindowSpec::Kind m_kind = WindowSpec::Kind::Normal;
+  WindowWayland* m_parent = nullptr;
+  std::vector<WindowWayland*> m_popupChildren;
+  gfx::Point m_origin;          // Origin in the top-level window (buffer pixels)
+  gfx::Point m_requestedOrigin; // Position asked by the app (for popups)
   bool m_resizable = true;
 
   NativeCursor m_nativeCursorShape = NativeCursor::Arrow;

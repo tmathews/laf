@@ -27,6 +27,7 @@
 #include "text-input-unstable-v3-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
+#include "xdg-dialog-v1-client-protocol.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
@@ -390,6 +391,8 @@ Wayland::~Wayland()
     wp_fractional_scale_manager_v1_destroy(m_fractionalScaleManager);
   if (m_viewporter)
     wp_viewporter_destroy(m_viewporter);
+  if (m_dialogManager)
+    xdg_wm_dialog_v1_destroy(m_dialogManager);
   if (m_xdgOutputManager)
     zxdg_output_manager_v1_destroy(m_xdgOutputManager);
   if (m_decorationManager)
@@ -564,6 +567,9 @@ void Wayland::onGlobal(wl_registry* registry,
       bind(&zxdg_output_manager_v1_interface, 3));
     for (auto& out : m_outputs)
       createXdgOutput(out.get());
+  }
+  else if (std::strcmp(iface, xdg_wm_dialog_v1_interface.name) == 0) {
+    m_dialogManager = static_cast<xdg_wm_dialog_v1*>(bind(&xdg_wm_dialog_v1_interface, 1));
   }
   else if (std::strcmp(iface, wp_viewporter_interface.name) == 0) {
     m_viewporter = static_cast<wp_viewporter*>(bind(&wp_viewporter_interface, 1));
@@ -868,7 +874,7 @@ gfx::Point Wayland::pointerPosition() const
 {
   if (!m_lastPointerWindow)
     return gfx::Point(0, 0);
-  return m_lastPointerWindow->surfaceToBuffer(m_pointerX, m_pointerY);
+  return m_lastPointerWindow->surfaceToScreen(m_pointerX, m_pointerY);
 }
 
 // ---------------------------------------------------------------------
@@ -1089,14 +1095,22 @@ void Wayland::onKeyboardLeave(const uint32_t serial, wl_surface* surface)
   if (m_keyboardFocus == window)
     m_keyboardFocus = nullptr;
 
-  // TODO With multiple windows, the focus can move from one of our
-  //      windows to another one (leave+enter), and we shouldn't
-  //      generate AppLeave/AppEnter in that case.
-  if (m_appFocus) {
-    m_appFocus = false;
-    Event ev;
-    ev.setType(Event::AppLeave);
-    os::queue_event(ev);
+  // The focus can move from one of our windows to another one
+  // (e.g. a menu), so we check if the app lost the focus after
+  // dispatching all the events (see afterDispatch()).
+  m_checkAppFocus = true;
+}
+
+void Wayland::afterDispatch()
+{
+  if (m_checkAppFocus) {
+    m_checkAppFocus = false;
+    if (m_appFocus && !m_keyboardFocus) {
+      m_appFocus = false;
+      Event ev;
+      ev.setType(Event::AppLeave);
+      os::queue_event(ev);
+    }
   }
 }
 

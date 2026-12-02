@@ -124,6 +124,7 @@ void EventQueueWayland::readEvents(const int msecsTimeout)
       wl->handleRepeatTimer();
 
     wl_display_dispatch_pending(display);
+    wl->afterDispatch();
     wl_display_flush(display);
   }
 }

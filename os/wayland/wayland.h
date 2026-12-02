@@ -42,6 +42,7 @@ struct xkb_keymap;
 struct xkb_state;
 struct zxdg_decoration_manager_v1;
 struct zxdg_output_manager_v1;
+struct xdg_wm_dialog_v1;
 struct zxdg_output_v1;
 struct wp_cursor_shape_manager_v1;
 struct wp_cursor_shape_device_v1;
@@ -103,6 +104,7 @@ public:
   wl_data_device_manager* dataDeviceManager() const { return m_dataDeviceManager; }
   zxdg_decoration_manager_v1* decorationManager() const { return m_decorationManager; }
   wp_viewporter* viewporter() const { return m_viewporter; }
+  xdg_wm_dialog_v1* dialogManager() const { return m_dialogManager; }
   wp_fractional_scale_manager_v1* fractionalScaleManager() const
   {
     return m_fractionalScaleManager;
@@ -110,6 +112,9 @@ public:
 
   // File descriptor of the display connection (to poll() it).
   int fd() const;
+
+  // Called after dispatching a batch of events.
+  void afterDispatch();
 
   // timerfd used to generate key-repeat events.
   int repeatFd() const { return m_repeatFd; }
@@ -224,6 +229,7 @@ private:
   std::unique_ptr<DataDeviceWayland> m_dataDevice;
   wp_cursor_shape_manager_v1* m_cursorShapeManager = nullptr;
   wp_viewporter* m_viewporter = nullptr;
+  xdg_wm_dialog_v1* m_dialogManager = nullptr;
   zxdg_output_manager_v1* m_xdgOutputManager = nullptr;
   wp_fractional_scale_manager_v1* m_fractionalScaleManager = nullptr;
   std::vector<std::unique_ptr<OutputWayland>> m_outputs;
@@ -273,6 +279,7 @@ private:
 
   uint32_t m_lastInputSerial = 0;
   bool m_appFocus = false;
+  bool m_checkAppFocus = false;
 };
 
 } // namespace os

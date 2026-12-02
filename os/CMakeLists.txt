@@ -169,6 +169,7 @@ elseif(LAF_LINUX_BACKEND STREQUAL "wayland")
     "staging/cursor-shape/cursor-shape-v1.xml"
     "stable/viewporter/viewporter.xml"
     "staging/fractional-scale/fractional-scale-v1.xml"
+    "staging/xdg-dialog/xdg-dialog-v1.xml"
     # cursor-shape-v1 references zwp_tablet_tool_v2
     "stable/tablet/tablet-v2.xml|unstable/tablet/tablet-unstable-v2.xml")
   foreach(_proto ${_laf_wl_protocols})

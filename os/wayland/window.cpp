@@ -22,6 +22,7 @@
 #include "fractional-scale-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
+#include "xdg-dialog-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 #include <wayland-client.h>
@@ -85,6 +86,17 @@ const wp_fractional_scale_v1_listener g_fractionalScaleListener = {
   },
 };
 
+const xdg_popup_listener g_popupListener = {
+  // configure
+  [](void* data, xdg_popup*, int32_t x, int32_t y, int32_t width, int32_t height) {
+    static_cast<WindowWayland*>(data)->onPopupConfigure(x, y, width, height);
+  },
+  // popup_done
+  [](void* data, xdg_popup*) { static_cast<WindowWayland*>(data)->onPopupDone(); },
+  // repositioned (v3)
+  [](void*, xdg_popup*, uint32_t) {},
+};
+
 const wl_callback_listener g_frameListener = {
   [](void* data, wl_callback* callback, uint32_t) {
     static_cast<WindowWayland*>(data)->onFrameDone();
@@ -109,6 +121,9 @@ WindowWayland::WindowWayland(const WindowSpec& spec)
   , m_transparent(spec.transparent())
   , m_borderless(spec.borderless())
   , m_resizable(spec.resizable())
+  , m_modal(spec.modal())
+  , m_kind(spec.kind())
+  , m_parent(dynamic_cast<WindowWayland*>(spec.parent()))
 {
   Wayland* wl = Wayland::connect();
   if (!wl)
@@ -125,6 +140,9 @@ WindowWayland::WindowWayland(const WindowSpec& spec)
   if (m_size.w <= 0 || m_size.h <= 0)
     m_size = gfx::Size(640, 480);
   m_restoredSize = m_size;
+  // Popups are placed relative to the parent (the position is in the
+  // coordinate space of the top-level window).
+  m_requestedOrigin = rc.origin();
 
   m_surface = wl_compositor_create_surface(wl->compositor());
   if (!m_surface)
@@ -177,6 +195,12 @@ WindowWayland::~WindowWayland()
   if (Wayland* wl = Wayland::instance())
     wl->removeWindow(this);
 
+  // Child popups keep a pointer to us.
+  for (WindowWayland* child : std::vector<WindowWayland*>(m_popupChildren)) {
+    child->destroyRole();
+    child->m_parent = nullptr;
+  }
+
   for (auto& buf : m_buffers)
     buf.destroy();
 
@@ -192,6 +216,53 @@ WindowWayland::~WindowWayland()
     wl_display_flush(wl->display());
 }
 
+bool WindowWayland::wantsPopupRole() const
+{
+  return ((m_kind == WindowSpec::Kind::Menu || m_kind == WindowSpec::Kind::Popup ||
+           m_kind == WindowSpec::Kind::Tooltip) &&
+          m_parent && m_parent->m_xdgSurface);
+}
+
+WindowWayland* WindowWayland::rootToplevel()
+{
+  WindowWayland* w = this;
+  while (w->m_xdgPopup && w->m_parent)
+    w = w->m_parent;
+  return w;
+}
+
+xdg_positioner* WindowWayland::makePositioner(const gfx::Rect& screenRect) const
+{
+  Wayland* wl = Wayland::instance();
+
+  // Position relative to the parent, in the parent's logical units
+  const double pf = m_parent->scaleFactor();
+  const gfx::Point rel = screenRect.origin() - m_parent->m_origin;
+  const int x = int(std::lround(rel.x / pf));
+  const int y = int(std::lround(rel.y / pf));
+  const gfx::Size parentLogical = m_parent->m_logicalSize;
+  const gfx::Size size = toLogical(screenRect.size());
+
+  // The anchor rectangle must be inside the parent, the offset moves
+  // the popup to the exact position asked by the app. The compositor
+  // slides the popup to keep it inside the output.
+  const int ax = std::clamp(x, 0, std::max(0, parentLogical.w - 1));
+  const int ay = std::clamp(y, 0, std::max(0, parentLogical.h - 1));
+
+  xdg_positioner* positioner = xdg_wm_base_create_positioner(wl->wmBase());
+  xdg_positioner_set_size(positioner, std::max(1, size.w), std::max(1, size.h));
+  xdg_positioner_set_anchor_rect(positioner, ax, ay, 1, 1);
+  xdg_positioner_set_anchor(positioner, XDG_POSITIONER_ANCHOR_TOP_LEFT);
+  xdg_positioner_set_gravity(positioner, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+  xdg_positioner_set_offset(positioner, x - ax, y - ay);
+  xdg_positioner_set_constraint_adjustment(
+    positioner,
+    XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X | XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y);
+  if (xdg_positioner_get_version(positioner) >= XDG_POSITIONER_SET_REACTIVE_SINCE_VERSION)
+    xdg_positioner_set_reactive(positioner);
+  return positioner;
+}
+
 void WindowWayland::createRole()
 {
   Wayland* wl = Wayland::instance();
@@ -199,11 +270,43 @@ void WindowWayland::createRole()
   m_xdgSurface = xdg_wm_base_get_xdg_surface(wl->wmBase(), m_surface);
   xdg_surface_add_listener(m_xdgSurface, &g_xdgSurfaceListener, this);
 
+  // Menus, popups, and tooltips
+  if (wantsPopupRole()) {
+    xdg_positioner* positioner = makePositioner(gfx::Rect(m_requestedOrigin, m_size));
+    m_xdgPopup = xdg_surface_get_popup(m_xdgSurface, m_parent->m_xdgSurface, positioner);
+    xdg_positioner_destroy(positioner);
+    xdg_popup_add_listener(m_xdgPopup, &g_popupListener, this);
+
+    // Menus and popups close when clicking outside (the compositor
+    // sends popup_done). Tooltips don't take the input.
+    if (m_kind != WindowSpec::Kind::Tooltip && wl->seat())
+      xdg_popup_grab(m_xdgPopup, wl->seat(), wl->lastInputSerial());
+
+    m_parent->m_popupChildren.push_back(this);
+
+    m_configured = false;
+    wl_surface_commit(m_surface);
+    return;
+  }
+
   m_xdgToplevel = xdg_surface_get_toplevel(m_xdgSurface);
   xdg_toplevel_add_listener(m_xdgToplevel, &g_toplevelListener, this);
   xdg_toplevel_set_app_id(m_xdgToplevel, get_app_id().c_str());
   if (!m_title.empty())
     xdg_toplevel_set_title(m_xdgToplevel, m_title.c_str());
+
+  // Dialogs and tool windows stay on top of their parent
+  if (m_parent) {
+    WindowWayland* root = m_parent->rootToplevel();
+    if (root->m_xdgToplevel)
+      xdg_toplevel_set_parent(m_xdgToplevel, root->m_xdgToplevel);
+
+    if (m_kind == WindowSpec::Kind::Dialog && wl->dialogManager()) {
+      m_xdgDialog = xdg_wm_dialog_v1_get_xdg_dialog(wl->dialogManager(), m_xdgToplevel);
+      if (m_modal)
+        xdg_dialog_v1_set_modal(m_xdgDialog);
+    }
+  }
 
   if (!m_resizable) {
     const gfx::Size logical = toLogical(m_size);
@@ -229,6 +332,25 @@ void WindowWayland::createRole()
 
 void WindowWayland::destroyRole()
 {
+  // Child popups must be destroyed before their parent (it's a
+  // protocol error otherwise).
+  for (WindowWayland* child : std::vector<WindowWayland*>(m_popupChildren))
+    child->destroyRole();
+
+  if (m_xdgPopup) {
+    xdg_popup_destroy(m_xdgPopup);
+    m_xdgPopup = nullptr;
+    if (m_parent) {
+      auto& v = m_parent->m_popupChildren;
+      v.erase(std::remove(v.begin(), v.end(), this), v.end());
+    }
+    // An unmapped popup must be created again to be shown
+    m_configured = false;
+  }
+  if (m_xdgDialog) {
+    xdg_dialog_v1_destroy(m_xdgDialog);
+    m_xdgDialog = nullptr;
+  }
   if (m_frameCallback) {
     wl_callback_destroy(m_frameCallback);
     m_frameCallback = nullptr;
@@ -342,8 +464,9 @@ void WindowWayland::setIcons(const SurfaceList& icons)
 
 gfx::Rect WindowWayland::frame() const
 {
-  // Wayland clients don't know their position on the screen.
-  return gfx::Rect(m_size);
+  // Wayland clients don't know their position on the screen. Popups
+  // have a position relative to their top-level window.
+  return gfx::Rect(m_origin, m_size);
 }
 
 void WindowWayland::setFrame(const gfx::Rect& bounds)
@@ -353,12 +476,21 @@ void WindowWayland::setFrame(const gfx::Rect& bounds)
   // compositor.
   if (m_maximized || m_fullscreen || bounds.isEmpty())
     return;
+
+  // Popups can be moved relative to their parent
+  if (m_xdgPopup && m_parent && bounds.origin() != m_origin &&
+      xdg_popup_get_version(m_xdgPopup) >= XDG_POPUP_REPOSITION_SINCE_VERSION) {
+    xdg_positioner* positioner = makePositioner(bounds);
+    xdg_popup_reposition(m_xdgPopup, positioner, 0);
+    xdg_positioner_destroy(positioner);
+  }
+
   resizeTo(bounds.size());
 }
 
 gfx::Rect WindowWayland::contentRect() const
 {
-  return gfx::Rect(m_size);
+  return gfx::Rect(m_origin, m_size);
 }
 
 gfx::Rect WindowWayland::restoredFrame() const
@@ -468,6 +600,11 @@ gfx::Point WindowWayland::surfaceToBuffer(const int32_t fixedX, const int32_t fi
 {
   const double f = scaleFactor();
   return gfx::Point(int(wl_fixed_to_double(fixedX) * f), int(wl_fixed_to_double(fixedY) * f));
+}
+
+gfx::Point WindowWayland::surfaceToScreen(const int32_t fixedX, const int32_t fixedY) const
+{
+  return m_origin + surfaceToBuffer(fixedX, fixedY);
 }
 
 gfx::Point WindowWayland::surfaceToLaf(const int32_t fixedX, const int32_t fixedY) const
@@ -680,6 +817,27 @@ void WindowWayland::onXdgSurfaceConfigure(const uint32_t serial)
     m_needsCommit = true;
     requestPresent();
   }
+}
+
+void WindowWayland::onPopupConfigure(const int32_t x,
+                                     const int32_t y,
+                                     const int32_t width,
+                                     const int32_t height)
+{
+  if (m_parent) {
+    const double pf = m_parent->scaleFactor();
+    m_origin = m_parent->m_origin + gfx::Point(int(std::lround(x * pf)), int(std::lround(y * pf)));
+  }
+  m_pendingSize = gfx::Size(width, height);
+}
+
+void WindowWayland::onPopupDone()
+{
+  // The compositor closed the popup (e.g. a click outside a menu).
+  destroyRole();
+  Event ev;
+  ev.setType(Event::CloseWindow);
+  queueEvent(ev);
 }
 
 void WindowWayland::onToplevelClose()
