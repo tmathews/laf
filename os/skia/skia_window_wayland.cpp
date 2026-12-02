@@ -104,8 +104,12 @@ bool SkiaWindowWayland::startVulkan(VulkanDevice* device)
   m_device = device;
   m_device->addUser();
   m_swapchain = std::make_unique<VulkanSwapchain>(m_device, wl->display(), wlSurface());
-  m_vkActive = m_swapchain->isValid() && createVulkanSurface();
+  const bool validSwapchain = m_swapchain->isValid();
+  m_vkActive = validSwapchain && createVulkanSurface();
   if (!m_vkActive) {
+    LOG(ERROR,
+        "VK: Cannot start Vulkan on this window (%s)\n",
+        validSwapchain ? "cannot create the GPU surface" : "invalid swapchain");
     stopVulkan();
     return false;
   }

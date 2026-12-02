@@ -28,6 +28,7 @@
 #include <vulkan/vulkan_wayland.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -372,7 +373,10 @@ VulkanSwapchain::VulkanSwapchain(VulkanDevice* device, wl_display* display, wl_s
   sci.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR;
   sci.display = display;
   sci.surface = surface;
-  if (vkCreateWaylandSurfaceKHR(m_device->instance(), &sci, nullptr, &m_surface) != VK_SUCCESS) {
+  if (const VkResult res =
+        vkCreateWaylandSurfaceKHR(m_device->instance(), &sci, nullptr, &m_surface);
+      res != VK_SUCCESS) {
+    LOG(ERROR, "VK: vkCreateWaylandSurfaceKHR failed (%d)\n", int(res));
     m_surface = VK_NULL_HANDLE;
     return;
   }
@@ -383,6 +387,7 @@ VulkanSwapchain::VulkanSwapchain(VulkanDevice* device, wl_display* display, wl_s
                                        m_surface,
                                        &supported);
   if (!supported) {
+    LOG(ERROR, "VK: The device cannot present to this surface\n");
     vkDestroySurfaceKHR(m_device->instance(), m_surface, nullptr);
     m_surface = VK_NULL_HANDLE;
   }
@@ -581,6 +586,10 @@ bool VulkanSwapchain::present(SkSurface* src,
     return false;
   }
 
+  static const bool timing = (std::getenv("LAF_VK_TIMING") != nullptr);
+  const auto t0 = std::chrono::steady_clock::now();
+  auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+
   SkSurface* dst = m_surfaces[index].get();
   const GrBackendSemaphore waitSemaphore = GrBackendSemaphores::MakeVk(acquire);
   dst->wait(1, &waitSemaphore, false);
@@ -599,8 +608,10 @@ bool VulkanSwapchain::present(SkSurface* src,
   flushInfo.fNumSemaphores = 1;
   flushInfo.fSignalSemaphores = const_cast<GrBackendSemaphore*>(&signalSemaphore);
   m_device->grCtx()->flush(dst, SkSurfaces::BackendSurfaceAccess::kPresent, flushInfo);
+  const auto t1 = std::chrono::steady_clock::now();
   // Wait for the GPU so the semaphores can be reused safely.
   m_device->grCtx()->submit(GrSyncCpu::kYes);
+  const auto t2 = std::chrono::steady_clock::now();
 
   VkPresentInfoKHR pi = {};
   pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -611,6 +622,14 @@ bool VulkanSwapchain::present(SkSurface* src,
   pi.pImageIndices = &index;
   const VkResult res = vkQueuePresentKHR(m_device->queue(), &pi);
   ++m_frame;
+  if (timing) {
+    const auto t3 = std::chrono::steady_clock::now();
+    std::fprintf(stderr,
+                 "VKT draw+flush %.2f submit-wait %.2f present %.2f ms\n",
+                 ms(t0, t1),
+                 ms(t1, t2),
+                 ms(t2, t3));
+  }
 
   if (res == VK_ERROR_OUT_OF_DATE_KHR)
     destroySwapchain(); // Re-created in the next present()
