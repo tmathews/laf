@@ -19,7 +19,12 @@ using SkiaWindowPlatform = os::SkiaWindowWin;
 namespace os {
 using SkiaWindowPlatform = os::SkiaWindowOSX;
 }
-#elif LAF_LINUX
+#elif LAF_WAYLAND
+  #include "os/skia/skia_window_wayland.h"
+namespace os {
+using SkiaWindowPlatform = os::SkiaWindowWayland;
+}
+#elif LAF_X11
   #include "os/skia/skia_window_x11.h"
 namespace os {
 using SkiaWindowPlatform = os::SkiaWindowX11;

@@ -67,8 +67,11 @@ public:
 #if LAF_MACOS
   [[nodiscard]] static SystemRef makeOSX();
 #endif
-#if LAF_LINUX
+#if LAF_X11
   [[nodiscard]] static SystemRef makeX11();
+#endif
+#if LAF_WAYLAND
+  [[nodiscard]] static SystemRef makeWayland();
 #endif
 #if LAF_SKIA
   [[nodiscard]] static SystemRef makeSkia();

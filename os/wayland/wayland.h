@@ -1,0 +1,207 @@
+// LAF OS Library
+// Copyright (C) 2026  Thomas Mathews
+//
+// This file is released under the terms of the MIT license.
+// Read LICENSE.txt for more information.
+
+#ifndef OS_WAYLAND_WAYLAND_INCLUDED
+#define OS_WAYLAND_WAYLAND_INCLUDED
+#pragma once
+
+#include "gfx/point.h"
+#include "os/event.h"
+#include "os/keys.h"
+#include "os/native_cursor.h"
+
+#include <cstdint>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+struct wl_buffer;
+struct wl_compositor;
+struct wl_cursor_theme;
+struct wl_display;
+struct wl_keyboard;
+struct wl_output;
+struct wl_pointer;
+struct wl_registry;
+struct wl_seat;
+struct wl_shm;
+struct wl_surface;
+struct xdg_wm_base;
+struct xkb_context;
+struct xkb_keymap;
+struct xkb_state;
+struct zxdg_decoration_manager_v1;
+struct wp_cursor_shape_manager_v1;
+struct wp_cursor_shape_device_v1;
+
+namespace os {
+
+class CursorWayland;
+class WindowWayland;
+
+// A wl_output as advertised by the compositor.
+struct OutputWayland {
+  wl_output* output = nullptr;
+  uint32_t globalName = 0;
+  int scale = 1;
+  int width = 0; // Current mode size in pixels
+  int height = 0;
+  std::string name;
+};
+
+// Connection to the Wayland compositor and the global objects bound
+// from it. There is at most one instance.
+//
+// The connection is opened lazily, the first time a window or a
+// screen is requested, so programs that never open a window (e.g. a
+// CLI/batch mode) work without a compositor.
+class Wayland {
+public:
+  // Returns the connection, or nullptr if connect() wasn't called
+  // yet or it failed.
+  static Wayland* instance();
+
+  // Connects to the compositor (only the first call does the work).
+  // Returns nullptr if there is no compositor available or it lacks
+  // a required global (wl_compositor, wl_shm, xdg_wm_base).
+  static Wayland* connect();
+
+  // Destroys the connection (called when the os::System is
+  // destroyed).
+  static void disconnect();
+
+  ~Wayland();
+
+  wl_display* display() const { return m_display; }
+  wl_compositor* compositor() const { return m_compositor; }
+  wl_shm* shm() const { return m_shm; }
+  xdg_wm_base* wmBase() const { return m_wmBase; }
+  wl_seat* seat() const { return m_seat; }
+  zxdg_decoration_manager_v1* decorationManager() const { return m_decorationManager; }
+
+  // File descriptor of the display connection (to poll() it).
+  int fd() const;
+
+  // timerfd used to generate key-repeat events.
+  int repeatFd() const { return m_repeatFd; }
+  void handleRepeatTimer();
+
+  // Windows
+  void addWindow(WindowWayland* window);
+  void removeWindow(WindowWayland* window);
+  WindowWayland* windowFromSurface(wl_surface* surface) const;
+
+  // Outputs
+  const std::vector<std::unique_ptr<OutputWayland>>& outputs() const { return m_outputs; }
+  OutputWayland* outputFromWlOutput(wl_output* output) const;
+
+  // Keyboard state
+  bool isKeyPressed(KeyScancode scancode) const;
+  KeyModifiers keyModifiers() const;
+
+  // Serial of the latest input event (button press/key press), used
+  // to start interactive moves/resizes.
+  uint32_t lastInputSerial() const { return m_lastInputSerial; }
+
+  // Updates the pointer cursor if the given window has the pointer
+  // focus.
+  void updateCursor(WindowWayland* window);
+
+  // Called when the window is being destroyed and has the
+  // pointer/keyboard focus.
+  void forgetWindowFocus(WindowWayland* window);
+
+  // Listener callbacks (public only to be accessed from the C
+  // listener tables in wayland.cpp).
+  void onGlobal(wl_registry* registry, uint32_t name, const char* interface, uint32_t version);
+  void onGlobalRemove(uint32_t name);
+  void onSeatCapabilities(uint32_t caps);
+
+  void onPointerEnter(uint32_t serial, wl_surface* surface, int32_t x, int32_t y);
+  void onPointerLeave(uint32_t serial, wl_surface* surface);
+  void onPointerMotion(int32_t x, int32_t y);
+  void onPointerButton(uint32_t serial, uint32_t button, uint32_t state);
+  void onPointerAxis(uint32_t axis, int32_t value);
+  void onPointerAxisSource(uint32_t source);
+  void onPointerAxisValue120(uint32_t axis, int32_t value120);
+  void onPointerAxisDiscrete(uint32_t axis, int32_t discrete);
+  void onPointerFrame();
+
+  void onKeyboardKeymap(uint32_t format, int fd, uint32_t size);
+  void onKeyboardEnter(uint32_t serial, wl_surface* surface, const std::vector<uint32_t>& keys);
+  void onKeyboardLeave(uint32_t serial, wl_surface* surface);
+  void onKeyboardKey(uint32_t serial, uint32_t key, uint32_t state);
+  void onKeyboardModifiers(uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group);
+  void onKeyboardRepeatInfo(int32_t rate, int32_t delay);
+
+private:
+  Wayland();
+  bool init();
+
+  void releasePointer();
+  void releaseKeyboard();
+  void queueKeyEvent(Event::Type type, uint32_t keycode, int repeat);
+  void stopRepeat();
+  void setNativeCursorShape(NativeCursor cursor);
+  bool setThemeCursor(NativeCursor cursor, int scale);
+  void setCustomCursor(CursorWayland* cursor, int scale);
+
+  wl_display* m_display = nullptr;
+  wl_registry* m_registry = nullptr;
+  wl_compositor* m_compositor = nullptr;
+  wl_shm* m_shm = nullptr;
+  xdg_wm_base* m_wmBase = nullptr;
+  wl_seat* m_seat = nullptr;
+  uint32_t m_seatVersion = 0;
+  zxdg_decoration_manager_v1* m_decorationManager = nullptr;
+  wp_cursor_shape_manager_v1* m_cursorShapeManager = nullptr;
+  std::vector<std::unique_ptr<OutputWayland>> m_outputs;
+
+  std::set<WindowWayland*> m_windows;
+
+  // Pointer
+  wl_pointer* m_pointer = nullptr;
+  wp_cursor_shape_device_v1* m_cursorShapeDevice = nullptr;
+  WindowWayland* m_pointerFocus = nullptr;
+  uint32_t m_pointerEnterSerial = 0;
+  int32_t m_pointerX = 0; // wl_fixed_t surface-local coordinates
+  int32_t m_pointerY = 0;
+  // Accumulated axis data for the current wl_pointer.frame
+  struct {
+    bool hasValue120 = false;
+    bool hasDiscrete = false;
+    bool hasContinuous = false;
+    uint32_t source = 0;
+    double value[2] = { 0.0, 0.0 };
+    int value120[2] = { 0, 0 };
+  } m_axis;
+  int m_value120Remainder[2] = { 0, 0 };
+  double m_preciseRemainder[2] = { 0.0, 0.0 };
+  wl_surface* m_cursorSurface = nullptr;
+  wl_cursor_theme* m_cursorTheme = nullptr;
+  int m_cursorThemeScale = 0;
+
+  // Keyboard
+  wl_keyboard* m_keyboard = nullptr;
+  WindowWayland* m_keyboardFocus = nullptr;
+  xkb_context* m_xkbContext = nullptr;
+  xkb_keymap* m_xkbKeymap = nullptr;
+  xkb_state* m_xkbState = nullptr;
+  std::set<KeyScancode> m_pressedScancodes;
+  bool m_spaceBarIsPressed = false;
+  int32_t m_repeatRate = 25;   // Keys per second
+  int32_t m_repeatDelay = 600; // Milliseconds
+  int m_repeatFd = -1;
+  uint32_t m_repeatKey = 0;
+
+  uint32_t m_lastInputSerial = 0;
+  bool m_appFocus = false;
+};
+
+} // namespace os
+
+#endif

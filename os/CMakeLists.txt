@@ -49,6 +49,14 @@ elseif(APPLE)
       osx/window.mm
       gl/gl_context_nsgl.mm)
   endif()
+elseif(LAF_LINUX_BACKEND STREQUAL "wayland")
+  list(APPEND LAF_OS_SOURCES
+    wayland/event_queue.cpp
+    wayland/keys.cpp
+    wayland/shm_buffer.cpp
+    wayland/system.cpp
+    wayland/wayland.cpp
+    wayland/window.cpp)
 else()
   list(APPEND LAF_OS_SOURCES
     x11/dnd.cpp
@@ -81,6 +89,9 @@ if(LAF_BACKEND STREQUAL "skia")
   elseif(APPLE)
     list(APPEND LAF_OS_SOURCES
       skia/skia_window_osx.mm)
+  elseif(LAF_LINUX_BACKEND STREQUAL "wayland")
+    list(APPEND LAF_OS_SOURCES
+      skia/skia_window_wayland.cpp)
   else()
     list(APPEND LAF_OS_SOURCES
       skia/skia_window_x11.cpp)
@@ -131,10 +142,68 @@ elseif(APPLE)
     -Werror=inconsistent-missing-override
     # Use Automatic Reference Counting
     -fobjc-arc)
+elseif(LAF_LINUX_BACKEND STREQUAL "wayland")
+  find_package(Threads REQUIRED)
+  list(APPEND LAF_OS_PLATFORM_LIBS ${CMAKE_THREAD_LIBS_INIT})
+
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(LAF_WAYLAND REQUIRED IMPORTED_TARGET
+    wayland-client wayland-cursor xkbcommon)
+  pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
+  pkg_get_variable(WAYLAND_SCANNER wayland-scanner wayland_scanner)
+  if(NOT WAYLAND_PROTOCOLS_DIR OR NOT WAYLAND_SCANNER)
+    message(FATAL_ERROR "wayland-protocols and wayland-scanner are required")
+  endif()
+
+  # Generate the client code for the protocols we use.
+  set(_laf_wl_dir "${CMAKE_CURRENT_BINARY_DIR}/wayland-protocols")
+  file(MAKE_DIRECTORY "${_laf_wl_dir}")
+  set(_laf_wl_protocols
+    "stable/xdg-shell/xdg-shell.xml"
+    "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml"
+    "staging/cursor-shape/cursor-shape-v1.xml"
+    # cursor-shape-v1 references zwp_tablet_tool_v2
+    "stable/tablet/tablet-v2.xml|unstable/tablet/tablet-unstable-v2.xml")
+  foreach(_proto ${_laf_wl_protocols})
+    # Pick the first existing alternative (protocols move from
+    # unstable/staging to stable between wayland-protocols versions).
+    string(REPLACE "|" ";" _alternatives "${_proto}")
+    set(_xml "")
+    foreach(_alt ${_alternatives})
+      if(NOT _xml AND EXISTS "${WAYLAND_PROTOCOLS_DIR}/${_alt}")
+        set(_xml "${WAYLAND_PROTOCOLS_DIR}/${_alt}")
+      endif()
+    endforeach()
+    if(NOT _xml)
+      message(FATAL_ERROR "Wayland protocol not found: ${_proto}")
+    endif()
+    get_filename_component(_name "${_xml}" NAME_WE)
+    # tablet-unstable-v2 and tablet-v2 define the same interfaces
+    if(_name STREQUAL "tablet-unstable-v2")
+      set(_name "tablet-v2")
+    endif()
+    set(_header "${_laf_wl_dir}/${_name}-client-protocol.h")
+    set(_code "${_laf_wl_dir}/${_name}-protocol.c")
+    add_custom_command(
+      OUTPUT "${_header}" "${_code}"
+      COMMAND "${WAYLAND_SCANNER}" client-header "${_xml}" "${_header}"
+      COMMAND "${WAYLAND_SCANNER}" private-code "${_xml}" "${_code}"
+      DEPENDS "${_xml}"
+      VERBATIM)
+    target_sources(laf-os PRIVATE "${_header}" "${_code}")
+  endforeach()
+  target_include_directories(laf-os PRIVATE "${_laf_wl_dir}")
+  list(APPEND LAF_OS_PLATFORM_LIBS PkgConfig::LAF_WAYLAND)
+  target_compile_definitions(laf-os PUBLIC LAF_WAYLAND=1)
+
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(laf-os PRIVATE -Werror=suggest-override)
+  endif()
 else()
   find_package(Threads REQUIRED)
   list(APPEND LAF_OS_PLATFORM_LIBS ${CMAKE_THREAD_LIBS_INIT})
 
+  target_compile_definitions(laf-os PUBLIC LAF_X11=1)
   find_package(X11 REQUIRED)
   target_include_directories(laf-os PRIVATE ${X11_INCLUDE_DIR})
   list(APPEND LAF_OS_PLATFORM_LIBS ${X11_LIBRARIES})

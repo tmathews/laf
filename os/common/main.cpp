@@ -16,7 +16,9 @@
   #include <windows.h>
 #elif LAF_MACOS
   #include "os/osx/app.h"
-#elif LAF_LINUX
+#elif LAF_WAYLAND
+  #include "os/wayland/wayland.h"
+#elif LAF_X11
   #include "os/x11/x11.h"
 #endif
 
@@ -63,7 +65,13 @@ int main(int argc, char* argv[])
   os::AppOSX app;
   if (!app.init())
     return 1;
-#elif LAF_LINUX
+#elif LAF_WAYLAND
+  // The compositor connection is opened lazily (when the first window
+  // is created) and closed after app_main() returns.
+  struct WaylandConnection {
+    ~WaylandConnection() { os::Wayland::disconnect(); }
+  } wayland;
+#elif LAF_X11
   const os::X11 x11;
 #endif
   return app_main(argc, argv);

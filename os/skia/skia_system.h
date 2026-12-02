@@ -26,7 +26,10 @@
   #include "os/osx/color_space.h"
   #include "os/osx/system.h"
   #define SkiaSystemBase SystemOSX
-#elif LAF_LINUX
+#elif LAF_WAYLAND
+  #include "os/wayland/system.h"
+  #define SkiaSystemBase SystemWayland
+#elif LAF_X11
   #include "os/x11/system.h"
   #define SkiaSystemBase SystemX11
 #endif

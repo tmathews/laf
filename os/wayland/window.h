@@ -1,0 +1,169 @@
+// LAF OS Library
+// Copyright (C) 2026  Thomas Mathews
+//
+// This file is released under the terms of the MIT license.
+// Read LICENSE.txt for more information.
+
+#ifndef OS_WAYLAND_WINDOW_INCLUDED
+#define OS_WAYLAND_WINDOW_INCLUDED
+#pragma once
+
+#include "base/time.h"
+#include "gfx/point.h"
+#include "gfx/rect.h"
+#include "gfx/region.h"
+#include "gfx/size.h"
+#include "os/event.h"
+#include "os/native_cursor.h"
+#include "os/screen.h"
+#include "os/wayland/shm_buffer.h"
+#include "os/window.h"
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+struct wl_callback;
+struct wl_output;
+struct wl_surface;
+struct xdg_surface;
+struct xdg_toplevel;
+struct zxdg_toplevel_decoration_v1;
+
+namespace os {
+
+class WindowSpec;
+
+// A native Wayland window: wl_surface + xdg_surface + xdg_toplevel.
+//
+// Sizes and positions given to/returned by laf are in buffer pixels
+// (physical pixels). Wayland gives us surface-local coordinates in
+// logical units, which are multiplied by bufferScale() to get buffer
+// pixels. The laf scale() (e.g. Aseprite's "Screen Scaling") is
+// applied on top of that, as on the other platforms.
+class WindowWayland : public Window {
+public:
+  WindowWayland(const WindowSpec& spec);
+  ~WindowWayland();
+
+  os::ScreenRef screen() const override;
+  os::ColorSpaceRef colorSpace() const override;
+  int scale() const override { return m_scale; }
+  void setScale(int scale) override;
+  bool isVisible() const override { return m_visible; }
+  void setVisible(bool visible) override;
+  void activate() override;
+  void maximize() override;
+  void minimize() override;
+  bool isMaximized() const override { return m_maximized; }
+  bool isMinimized() const override { return m_suspended; }
+  bool isTransparent() const override { return m_transparent; }
+  bool isFullscreen() const override { return m_fullscreen; }
+  void setFullscreen(bool state) override;
+  void setTitle(const std::string& title) override;
+  void setIcons(const SurfaceList& icons) override;
+  gfx::Rect frame() const override;
+  void setFrame(const gfx::Rect& bounds) override;
+  gfx::Rect contentRect() const override;
+  gfx::Rect restoredFrame() const override;
+  std::string title() const override { return m_title; }
+  gfx::Size clientSize() const { return m_size; }
+  void captureMouse() override {}
+  void releaseMouse() override {}
+  void setMousePosition(const gfx::Point& position) override;
+  void invalidateRegion(const gfx::Region& rgn) override;
+  bool setCursor(NativeCursor cursor) override;
+  bool setCursor(const CursorRef& cursor) override;
+  void performWindowAction(WindowAction action, const Event* event) override;
+  NativeHandle nativeHandle() const override { return (NativeHandle)m_surface; }
+
+  void setTextInput(bool state, const gfx::Point& screenCaretPos = {}) { g_textInput = state; }
+  static bool textInput() { return g_textInput; }
+
+  // Used by the Wayland seat code (wayland.cpp)
+  wl_surface* wlSurface() const { return m_surface; }
+  int bufferScale() const { return m_bufferScale; }
+  gfx::Point surfaceToLaf(int32_t fixedX, int32_t fixedY) const;
+  void queueMouseEvent(Event& ev);
+  bool hasCustomCursor() const { return m_customCursor != nullptr; }
+  const CursorRef& customCursor() const { return m_customCursor; }
+  NativeCursor nativeCursorShape() const { return m_nativeCursorShape; }
+
+  // Listener callbacks
+  void onSurfaceEnter(wl_output* output);
+  void onSurfaceLeave(wl_output* output);
+  void onPreferredBufferScale(int32_t scale);
+  void onXdgSurfaceConfigure(uint32_t serial);
+  void onToplevelConfigure(int32_t width, int32_t height, const std::vector<uint32_t>& states);
+  void onToplevelClose();
+  void onFrameDone();
+
+protected:
+  // Paints the given rectangle "rc" (in buffer pixels) into the
+  // buffer pixels (32bpp, BGRA in memory).
+  virtual void onPaint(uint8_t* pixels,
+                       int stride,
+                       const gfx::Size& bufferSize,
+                       const gfx::Rect& rc) = 0;
+  virtual void onResize(const gfx::Size& sz) = 0;
+
+private:
+  void createRole();
+  void destroyRole();
+  void updateBufferScale();
+  void resizeTo(const gfx::Size& size);
+  void requestPresent();
+  void present();
+  ShmBuffer* acquireBuffer();
+  bool isDoubleClickEvent(const Event& event) const;
+
+  wl_surface* m_surface = nullptr;
+  xdg_surface* m_xdgSurface = nullptr;
+  xdg_toplevel* m_xdgToplevel = nullptr;
+  zxdg_toplevel_decoration_v1* m_decoration = nullptr;
+  wl_callback* m_frameCallback = nullptr;
+
+  std::array<ShmBuffer, 3> m_buffers;
+  gfx::Region m_damage; // Damage since the last commit (buffer pixels)
+  bool m_needsCommit = false;
+
+  std::string m_title;
+  std::vector<wl_output*> m_enteredOutputs;
+  int m_scale;
+  int m_bufferScale = 1;
+  int m_preferredBufferScale = 0; // 0 = not sent by the compositor
+  gfx::Size m_size;               // In buffer pixels
+  gfx::Size m_restoredSize;       // Size before maximize/fullscreen
+  gfx::Size m_pendingSize;        // From the last xdg_toplevel.configure (logical)
+  bool m_configured = false;
+  bool m_constructing = true;
+  bool m_visible = true;
+  bool m_maximized = false;
+  bool m_fullscreen = false;
+  bool m_activated = false;
+  bool m_suspended = false;
+  bool m_pendingMaximized = false;
+  bool m_pendingFullscreen = false;
+  bool m_pendingActivated = false;
+  bool m_pendingSuspended = false;
+  bool m_transparent = false;
+  bool m_borderless = false;
+  bool m_resizable = true;
+
+  NativeCursor m_nativeCursorShape = NativeCursor::Arrow;
+  CursorRef m_customCursor;
+
+  // Double-click info
+  Event::MouseButton m_doubleClickButton = Event::NoneButton;
+  base::tick_t m_doubleClickTick = 0;
+  gfx::Point m_doubleClickStartPos;
+  static constexpr int kDoubleClickThreshold = 8; // Pixels
+
+  static bool g_textInput;
+};
+
+} // namespace os
+
+#endif

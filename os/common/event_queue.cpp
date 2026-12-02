@@ -13,7 +13,9 @@
   #include "os/win/event_queue.h"
 #elif LAF_MACOS
   #include "os/osx/event_queue.h"
-#elif LAF_LINUX
+#elif LAF_WAYLAND
+  #include "os/wayland/event_queue.h"
+#elif LAF_X11
   #include "os/x11/event_queue.h"
 #endif
 

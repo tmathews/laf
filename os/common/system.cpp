@@ -55,7 +55,10 @@ SystemRef System::make()
 #elif LAF_MACOS
   if (!ref)
     ref = System::makeOSX();
-#elif LAF_LINUX
+#elif LAF_WAYLAND
+  if (!ref)
+    ref = System::makeWayland();
+#elif LAF_X11
   if (!ref)
     ref = System::makeX11();
 #endif
