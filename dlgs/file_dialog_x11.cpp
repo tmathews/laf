@@ -16,7 +16,9 @@
 #include "base/replace_string.h"
 #include "base/split_string.h"
 
-#include <X11/Xlib.h>
+#if LAF_X11
+  #include <X11/Xlib.h>
+#endif
 
 #include <cstdio> // popen/pclose()
 #include <cstring>
@@ -52,7 +54,7 @@ public:
     KDialog, // Used for KDE
   };
 
-  FileDialogX11(const Spec& spec) { m_display = (Display*)spec.x11display; }
+  FileDialogX11(const Spec& spec) { m_display = spec.x11display; }
 
   std::string fileName() override { return m_filename; }
 
@@ -137,8 +139,10 @@ public:
 
         // Flushes pending events to the X Server, so that input does not
         // get stuck when opening a pipe to zenity.
+#if LAF_X11
         if (m_display)
-          XFlush(m_display);
+          XFlush((Display*)m_display);
+#endif
 
         // Here we run the command and get a handle to read its
         // stdout.
@@ -216,7 +220,7 @@ public:
   }
 
 private:
-  Display* m_display = nullptr;
+  void* m_display = nullptr; // X11 Display*
   std::string m_filename;
   base::paths m_filenames;
   std::string m_initialDir;
