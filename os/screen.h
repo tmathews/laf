@@ -41,6 +41,13 @@ public:
   // Returns the color space of this screen.
   virtual os::ColorSpaceRef colorSpace() const = 0;
 
+  // Returns the desktop scaling configured for this screen (e.g. 1.5
+  // for 150%) on platforms where laf works in device pixels and the
+  // scaling isn't applied automatically (Wayland). Apps can use it to
+  // choose a default UI scale. Returns 1.0 if it's unknown or already
+  // applied by the platform.
+  virtual double scaleFactor() const { return 1.0; }
+
   // Returns the HMONITOR (Windows), NSScreen* (macOS), or screen number (X11).
   virtual void* nativeHandle() const = 0;
 };
