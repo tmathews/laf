@@ -52,10 +52,8 @@ Surface* SkiaWindowWayland::surface()
 
 GrDirectContext* SkiaWindowWayland::sk_grCtx() const
 {
-  if (m_vkActive) {
-    if (VulkanDevice* dev = VulkanDevice::get(nullptr))
-      return dev->grCtx();
-  }
+  if (m_vkActive && m_device)
+    return m_device->grCtx();
   return Base::sk_grCtx();
 }
 
@@ -64,8 +62,10 @@ void SkiaWindowWayland::setGpuAcceleration(const bool state)
   Base::setGpuAcceleration(state);
   if (state)
     enableVulkan();
-  else
+  else {
     disableVulkan();
+    VulkanDevice::destroyUnused();
+  }
 }
 
 bool SkiaWindowWayland::enableVulkan()
@@ -74,21 +74,11 @@ bool SkiaWindowWayland::enableVulkan()
     return true;
 
   Wayland* wl = Wayland::instance();
-  VulkanDevice* dev = (wl ? VulkanDevice::get(wl->display()) : nullptr);
-  if (!dev)
+  VulkanDevice* dev = (wl ? VulkanDevice::forDrmDevice(wl->display(), wl->preferredGpu()) :
+                            nullptr);
+  if (!dev || !startVulkan(dev))
     return false;
 
-  m_swapchain = std::make_unique<VulkanSwapchain>(dev, wl->display(), wlSurface());
-  if (!m_swapchain->isValid()) {
-    m_swapchain.reset();
-    return false;
-  }
-
-  m_vkActive = true;
-  if (!createVulkanSurface()) {
-    disableVulkan();
-    return false;
-  }
   setExternalPresenter(true);
 
   // Repaint everything in the new surface
@@ -103,17 +93,70 @@ void SkiaWindowWayland::disableVulkan()
 {
   if (!m_vkActive && !m_swapchain)
     return;
+  stopVulkan();
+  setExternalPresenter(false);
+}
+
+// Creates the swapchain and our GPU surface on the given device.
+bool SkiaWindowWayland::startVulkan(VulkanDevice* device)
+{
+  Wayland* wl = Wayland::instance();
+  m_device = device;
+  m_device->addUser();
+  m_swapchain = std::make_unique<VulkanSwapchain>(m_device, wl->display(), wlSurface());
+  m_vkActive = m_swapchain->isValid() && createVulkanSurface();
+  if (!m_vkActive) {
+    stopVulkan();
+    return false;
+  }
+  return true;
+}
+
+void SkiaWindowWayland::stopVulkan()
+{
   m_vkActive = false;
   m_vkSurface.reset();
   m_vkSkSurface.reset();
   m_swapchain.reset();
-  setExternalPresenter(false);
+  if (m_device) {
+    m_device->releaseUser();
+    m_device = nullptr;
+  }
+}
+
+void SkiaWindowWayland::onGpuChanged(const dev_t gpu)
+{
+  if (!m_vkActive || !m_device || m_device->isDrmDevice(gpu))
+    return;
+
+  Wayland* wl = Wayland::instance();
+  VulkanDevice* newDevice = VulkanDevice::forDrmDevice(wl->display(), gpu);
+  if (!newDevice || newDevice == m_device)
+    return;
+
+  // Move to the new GPU: the contents of our GPU surface are lost (we
+  // repaint everything), and the textures cached by SkiaSurfaces are
+  // uploaded again (they're checked with SkImage::isValid(ctx)).
+  VulkanDevice* oldDevice = m_device;
+  stopVulkan();
+  if (!startVulkan(newDevice)) {
+    LOG(ERROR, "VK: Cannot render on the new GPU, going back\n");
+    if (!startVulkan(oldDevice)) {
+      setExternalPresenter(false);
+      Base::onResize(clientSize());
+      return;
+    }
+  }
+
+  Event ev;
+  ev.setType(Event::ResizeWindow);
+  ev.setWindow(AddRef(this));
+  queue_event(ev);
 }
 
 bool SkiaWindowWayland::createVulkanSurface()
 {
-  VulkanDevice* dev = VulkanDevice::get(nullptr);
-  if (!dev)
+  if (!m_device)
     return false;
 
   const gfx::Size sz = clientSize();
@@ -125,7 +168,7 @@ bool SkiaWindowWayland::createVulkanSurface()
     cs = static_cast<SkiaColorSpace*>(osCs.get())->skColorSpace();
 
   const SkImageInfo info = SkImageInfo::MakeN32Premul(w, h, cs);
-  m_vkSkSurface = SkSurfaces::RenderTarget(dev->grCtx(), skgpu::Budgeted::kNo, info);
+  m_vkSkSurface = SkSurfaces::RenderTarget(m_device->grCtx(), skgpu::Budgeted::kNo, info);
   if (!m_vkSkSurface)
     return false;
   m_vkSurface = make_ref<SkiaSurface>(m_vkSkSurface);

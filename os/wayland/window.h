@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <sys/types.h>
 #include <vector>
 
 struct wl_callback;
@@ -33,6 +34,7 @@ struct xdg_surface;
 struct xdg_toplevel;
 struct zxdg_toplevel_decoration_v1;
 struct xdg_dialog_v1;
+struct zwp_linux_dmabuf_feedback_v1;
 struct xdg_popup;
 struct xdg_positioner;
 struct wp_fractional_scale_v1;
@@ -113,6 +115,13 @@ public:
   // (sets the viewport destination with fractional scales).
   void prepareExternalCommit();
 
+  // First top-level window (it decides where we render with GPU)
+  bool isMainWindowCandidate() const { return m_kind == WindowSpec::Kind::Normal && !m_parent; }
+
+  // The compositor wants us to render on another GPU (DRM device
+  // number). Called after a batch of events.
+  virtual void onGpuChanged(dev_t gpu) {}
+
   // Listener callbacks
   void onSurfaceEnter(wl_output* output);
   void onSurfaceLeave(wl_output* output);
@@ -165,6 +174,8 @@ private:
   gfx::Region m_damage; // Damage since the last commit (buffer pixels)
   bool m_needsCommit = false;
   bool m_externalPresenter = false;
+  zwp_linux_dmabuf_feedback_v1* m_dmabufFeedback = nullptr;
+  std::unique_ptr<struct WindowFeedbackState> m_feedbackState;
 
   std::string m_title;
   std::vector<wl_output*> m_enteredOutputs;

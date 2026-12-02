@@ -15,6 +15,7 @@
 #include <vulkan/vulkan.h>
 
 #include <memory>
+#include <sys/types.h>
 #include <vector>
 
 class GrDirectContext;
@@ -29,17 +30,31 @@ class VulkanExtensions;
 
 namespace os {
 
-// Vulkan instance/device shared by all windows, and the Skia
-// GrDirectContext created on it.
+// A Vulkan device on one GPU and the Skia GrDirectContext created on
+// it. Each device has its own VkInstance that loads only the driver of
+// its GPU (VK_LOADER_DRIVERS_SELECT), so when a device is destroyed we
+// don't keep any other GPU open (e.g. an external GPU that the user
+// wants to disconnect).
 class VulkanDevice {
 public:
-  // Returns the shared device, creating it the first time. Returns
-  // nullptr if Vulkan isn't available (no loader, no device that can
-  // present to Wayland, etc.).
-  static VulkanDevice* get(wl_display* display);
-  static void destroy();
+  // Returns the device for the GPU with the given DRM device number
+  // (primary or render node), creating it if needed. With drmDevice=0
+  // (unknown) an integrated GPU is preferred. Returns nullptr if Vulkan
+  // isn't available for that GPU.
+  static VulkanDevice* forDrmDevice(wl_display* display, dev_t drmDevice);
+
+  // Destroys the devices that aren't used by any window.
+  static void destroyUnused();
+  static void destroyAll();
 
   ~VulkanDevice();
+
+  void addUser() { ++m_users; }
+  void releaseUser() { --m_users; }
+
+  // Returns true if this device is the GPU with the given DRM device
+  // number.
+  bool isDrmDevice(dev_t dev) const;
 
   VkInstance instance() const { return m_instance; }
   VkPhysicalDevice physicalDevice() const { return m_physicalDevice; }
@@ -50,7 +65,12 @@ public:
 
 private:
   VulkanDevice() = default;
-  bool init(wl_display* display);
+  bool init(wl_display* display, dev_t drmDevice, bool selectDriver);
+
+  int m_users = 0;
+  bool m_hasDrmProps = false;
+  dev_t m_primaryNode = 0;
+  dev_t m_renderNode = 0;
 
   VkInstance m_instance = VK_NULL_HANDLE;
   VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;

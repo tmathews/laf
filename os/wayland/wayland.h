@@ -17,6 +17,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <sys/types.h>
 #include <vector>
 
 struct wl_buffer;
@@ -42,6 +43,8 @@ struct xkb_keymap;
 struct xkb_state;
 struct zxdg_decoration_manager_v1;
 struct zxdg_output_manager_v1;
+struct zwp_linux_dmabuf_v1;
+struct zwp_linux_dmabuf_feedback_v1;
 struct xdg_wm_dialog_v1;
 struct zxdg_output_v1;
 struct wp_cursor_shape_manager_v1;
@@ -105,6 +108,16 @@ public:
   zxdg_decoration_manager_v1* decorationManager() const { return m_decorationManager; }
   wp_viewporter* viewporter() const { return m_viewporter; }
   xdg_wm_dialog_v1* dialogManager() const { return m_dialogManager; }
+  zwp_linux_dmabuf_v1* dmabuf() const { return m_dmabuf; }
+
+  // GPU (DRM device number) where our windows should render, from the
+  // compositor's dmabuf feedback (the main window's surface feedback,
+  // or the default feedback). 0 if unknown.
+  dev_t preferredGpu() const;
+
+  // A window received a new main device in its dmabuf feedback.
+  void onWindowMainDevice(WindowWayland* window, dev_t device);
+  void onDefaultMainDevice(dev_t device);
   wp_fractional_scale_manager_v1* fractionalScaleManager() const
   {
     return m_fractionalScaleManager;
@@ -230,6 +243,13 @@ private:
   wp_cursor_shape_manager_v1* m_cursorShapeManager = nullptr;
   wp_viewporter* m_viewporter = nullptr;
   xdg_wm_dialog_v1* m_dialogManager = nullptr;
+  zwp_linux_dmabuf_v1* m_dmabuf = nullptr;
+  zwp_linux_dmabuf_feedback_v1* m_defaultFeedback = nullptr;
+  dev_t m_defaultMainDevice = 0;
+  dev_t m_mainWindowDevice = 0;
+  dev_t m_currentGpu = 0; // Last GPU notified to windows
+  bool m_gpuChanged = false;
+  WindowWayland* m_mainWindow = nullptr;
   zxdg_output_manager_v1* m_xdgOutputManager = nullptr;
   wp_fractional_scale_manager_v1* m_fractionalScaleManager = nullptr;
   std::vector<std::unique_ptr<OutputWayland>> m_outputs;

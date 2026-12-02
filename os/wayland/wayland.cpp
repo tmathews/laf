@@ -26,6 +26,7 @@
 
 #include "cursor-shape-v1-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
+#include "linux-dmabuf-v1-client-protocol.h"
 #include "tablet-v2-client-protocol.h"
 #include "text-input-unstable-v3-client-protocol.h"
 #include "viewporter-client-protocol.h"
@@ -46,6 +47,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
+#include <sys/sysmacros.h>
 
 #define KEY_TRACE(...) // TRACE(__VA_ARGS__)
 
@@ -129,6 +132,40 @@ const zxdg_output_v1_listener g_xdgOutputListener = {
   // description (v2)
   [](void*, zxdg_output_v1*, const char*) {},
 };
+
+// Reads the main_device of a dmabuf feedback (we don't use the format
+// tables, we only want to know which GPU the compositor prefers).
+struct FeedbackState {
+  dev_t pending = 0;
+  std::function<void(dev_t)> done;
+};
+
+const zwp_linux_dmabuf_feedback_v1_listener g_feedbackListener = {
+  // done
+  [](void* data, zwp_linux_dmabuf_feedback_v1*) {
+    auto* st = static_cast<FeedbackState*>(data);
+    if (st->done && st->pending)
+      st->done(st->pending);
+  },
+  // format_table
+  [](void*, zwp_linux_dmabuf_feedback_v1*, int32_t fd, uint32_t) { close(fd); },
+  // main_device
+  [](void* data, zwp_linux_dmabuf_feedback_v1*, wl_array* device) {
+    auto* st = static_cast<FeedbackState*>(data);
+    if (device && device->size == sizeof(dev_t))
+      std::memcpy(&st->pending, device->data, sizeof(dev_t));
+  },
+  // tranche_done
+  [](void*, zwp_linux_dmabuf_feedback_v1*) {},
+  // tranche_target_device
+  [](void*, zwp_linux_dmabuf_feedback_v1*, wl_array*) {},
+  // tranche_formats
+  [](void*, zwp_linux_dmabuf_feedback_v1*, wl_array*) {},
+  // tranche_flags
+  [](void*, zwp_linux_dmabuf_feedback_v1*, uint32_t) {},
+};
+
+FeedbackState g_defaultFeedbackState;
 
 const wl_seat_listener g_seatListener = {
   [](void* data, wl_seat*, uint32_t caps) {
@@ -396,6 +433,10 @@ Wayland::~Wayland()
     wp_viewporter_destroy(m_viewporter);
   if (m_dialogManager)
     xdg_wm_dialog_v1_destroy(m_dialogManager);
+  if (m_defaultFeedback)
+    zwp_linux_dmabuf_feedback_v1_destroy(m_defaultFeedback);
+  if (m_dmabuf)
+    zwp_linux_dmabuf_v1_destroy(m_dmabuf);
   if (m_xdgOutputManager)
     zxdg_output_manager_v1_destroy(m_xdgOutputManager);
   if (m_decorationManager)
@@ -432,7 +473,7 @@ Wayland::~Wayland()
     xkb_context_unref(m_xkbContext);
 
 #if LAF_WAYLAND_VULKAN
-  VulkanDevice::destroy();
+  VulkanDevice::destroyAll();
 #endif
 
   if (m_display) {
@@ -575,6 +616,18 @@ void Wayland::onGlobal(wl_registry* registry,
     for (auto& out : m_outputs)
       createXdgOutput(out.get());
   }
+  else if (std::strcmp(iface, zwp_linux_dmabuf_v1_interface.name) == 0) {
+    // Version 4 has the feedback objects; version 6 replaces
+    // main_device (we don't need more than version 5).
+    if (version >= 4) {
+      m_dmabuf = static_cast<zwp_linux_dmabuf_v1*>(bind(&zwp_linux_dmabuf_v1_interface, 5));
+      g_defaultFeedbackState.done = [this](dev_t dev) { onDefaultMainDevice(dev); };
+      m_defaultFeedback = zwp_linux_dmabuf_v1_get_default_feedback(m_dmabuf);
+      zwp_linux_dmabuf_feedback_v1_add_listener(m_defaultFeedback,
+                                                &g_feedbackListener,
+                                                &g_defaultFeedbackState);
+    }
+  }
   else if (std::strcmp(iface, xdg_wm_dialog_v1_interface.name) == 0) {
     m_dialogManager = static_cast<xdg_wm_dialog_v1*>(bind(&xdg_wm_dialog_v1_interface, 1));
   }
@@ -624,10 +677,36 @@ OutputWayland* Wayland::outputFromWlOutput(wl_output* output) const
 void Wayland::addWindow(WindowWayland* window)
 {
   m_windows.insert(window);
+  // The first top-level window decides where all our windows render
+  if (!m_mainWindow && window->isMainWindowCandidate())
+    m_mainWindow = window;
+}
+
+dev_t Wayland::preferredGpu() const
+{
+  return (m_mainWindowDevice ? m_mainWindowDevice : m_defaultMainDevice);
+}
+
+void Wayland::onDefaultMainDevice(const dev_t device)
+{
+  m_defaultMainDevice = device;
+  if (!m_mainWindowDevice && device != m_currentGpu)
+    m_gpuChanged = true;
+}
+
+void Wayland::onWindowMainDevice(WindowWayland* window, const dev_t device)
+{
+  if (window != m_mainWindow || device == m_mainWindowDevice)
+    return;
+  m_mainWindowDevice = device;
+  if (device != m_currentGpu)
+    m_gpuChanged = true;
 }
 
 void Wayland::removeWindow(WindowWayland* window)
 {
+  if (m_mainWindow == window)
+    m_mainWindow = nullptr;
   forgetWindowFocus(window);
   m_windows.erase(window);
 }
@@ -1110,6 +1189,22 @@ void Wayland::onKeyboardLeave(const uint32_t serial, wl_surface* surface)
 
 void Wayland::afterDispatch()
 {
+  // The compositor wants us to render on another GPU (e.g. the main
+  // window was moved to a monitor connected to an external GPU)
+  if (m_gpuChanged) {
+    m_gpuChanged = false;
+    const dev_t gpu = preferredGpu();
+    if (gpu != m_currentGpu) {
+      m_currentGpu = gpu;
+      LOG(INFO, "WL: The compositor prefers the GPU %u:%u\n", major(gpu), minor(gpu));
+      for (WindowWayland* window : std::vector<WindowWayland*>(m_windows.begin(), m_windows.end()))
+        window->onGpuChanged(gpu);
+#if LAF_WAYLAND_VULKAN
+      VulkanDevice::destroyUnused();
+#endif
+    }
+  }
+
   if (m_checkAppFocus) {
     m_checkAppFocus = false;
     if (m_appFocus && !m_keyboardFocus) {

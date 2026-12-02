@@ -20,6 +20,7 @@
 #include "os/window_spec.h"
 
 #include "fractional-scale-v1-client-protocol.h"
+#include "linux-dmabuf-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-dialog-v1-client-protocol.h"
@@ -31,6 +32,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <unistd.h>
 
 #define LAF_WL_DOUBLE_CLICK_TIMEOUT 250
 
@@ -114,6 +117,39 @@ std::string get_app_id()
 
 } // anonymous namespace
 
+// dmabuf feedback of our surface: we only use the main device to know
+// which GPU the compositor prefers for this window.
+struct WindowFeedbackState {
+  WindowWayland* window;
+  dev_t pending = 0;
+};
+
+static const zwp_linux_dmabuf_feedback_v1_listener g_windowFeedbackListener = {
+  // done
+  [](void* data, zwp_linux_dmabuf_feedback_v1*) {
+    auto* st = static_cast<WindowFeedbackState*>(data);
+    if (st->pending)
+      if (Wayland* wl = Wayland::instance())
+        wl->onWindowMainDevice(st->window, st->pending);
+  },
+  // format_table
+  [](void*, zwp_linux_dmabuf_feedback_v1*, int32_t fd, uint32_t) { close(fd); },
+  // main_device
+  [](void* data, zwp_linux_dmabuf_feedback_v1*, wl_array* device) {
+    auto* st = static_cast<WindowFeedbackState*>(data);
+    if (device && device->size == sizeof(dev_t))
+      std::memcpy(&st->pending, device->data, sizeof(dev_t));
+  },
+  // tranche_done
+  [](void*, zwp_linux_dmabuf_feedback_v1*) {},
+  // tranche_target_device
+  [](void*, zwp_linux_dmabuf_feedback_v1*, wl_array*) {},
+  // tranche_formats
+  [](void*, zwp_linux_dmabuf_feedback_v1*, wl_array*) {},
+  // tranche_flags
+  [](void*, zwp_linux_dmabuf_feedback_v1*, uint32_t) {},
+};
+
 bool WindowWayland::g_textInput = false;
 
 WindowWayland::WindowWayland(const WindowSpec& spec)
@@ -173,6 +209,18 @@ WindowWayland::WindowWayland(const WindowSpec& spec)
   m_logicalSize = toLogical(m_size);
 
   wl->addWindow(this);
+
+  // Follow the compositor's GPU preference for the main window (the
+  // other windows render on the same GPU).
+  if (wl->dmabuf() && isMainWindowCandidate()) {
+    m_feedbackState = std::make_unique<WindowFeedbackState>();
+    m_feedbackState->window = this;
+    m_dmabufFeedback = zwp_linux_dmabuf_v1_get_surface_feedback(wl->dmabuf(), m_surface);
+    zwp_linux_dmabuf_feedback_v1_add_listener(m_dmabufFeedback,
+                                              &g_windowFeedbackListener,
+                                              m_feedbackState.get());
+  }
+
   createRole();
 
   // Wait for the first configure event: the compositor decides the
@@ -205,6 +253,8 @@ WindowWayland::~WindowWayland()
     buf.destroy();
 
   destroyRole();
+  if (m_dmabufFeedback)
+    zwp_linux_dmabuf_feedback_v1_destroy(m_dmabufFeedback);
   if (m_fractionalScale)
     wp_fractional_scale_v1_destroy(m_fractionalScale);
   if (m_viewport)

@@ -36,6 +36,7 @@ public:
   void swapBuffers() override;
   void invalidateRegion(const gfx::Region& rgn) override;
   GrDirectContext* sk_grCtx() const override;
+  void onGpuChanged(dev_t gpu) override;
 #endif
 
   std::string getLayout() override { return ""; }
@@ -53,6 +54,10 @@ private:
   void disableVulkan();
   bool createVulkanSurface();
 
+  bool startVulkan(class VulkanDevice* device);
+  void stopVulkan();
+
+  class VulkanDevice* m_device = nullptr;
   std::unique_ptr<class VulkanSwapchain> m_swapchain;
   sk_sp<SkSurface> m_vkSkSurface;
   Ref<SkiaSurface> m_vkSurface;

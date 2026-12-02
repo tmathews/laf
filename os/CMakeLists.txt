@@ -168,6 +168,7 @@ elseif(LAF_LINUX_BACKEND STREQUAL "wayland")
     "unstable/text-input/text-input-unstable-v3.xml"
     "staging/cursor-shape/cursor-shape-v1.xml"
     "stable/viewporter/viewporter.xml"
+    "stable/linux-dmabuf/linux-dmabuf-v1.xml|unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml"
     "staging/fractional-scale/fractional-scale-v1.xml"
     "staging/xdg-dialog/xdg-dialog-v1.xml"
     # cursor-shape-v1 references zwp_tablet_tool_v2
@@ -189,6 +190,8 @@ elseif(LAF_LINUX_BACKEND STREQUAL "wayland")
     # tablet-unstable-v2 and tablet-v2 define the same interfaces
     if(_name STREQUAL "tablet-unstable-v2")
       set(_name "tablet-v2")
+    elseif(_name STREQUAL "linux-dmabuf-unstable-v1")
+      set(_name "linux-dmabuf-v1")
     endif()
     set(_header "${_laf_wl_dir}/${_name}-client-protocol.h")
     set(_code "${_laf_wl_dir}/${_name}-protocol.c")

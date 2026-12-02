@@ -28,15 +28,19 @@
 #include <vulkan/vulkan_wayland.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <sys/sysmacros.h>
+#include <unistd.h>
 
 namespace os {
 
 namespace {
 
-VulkanDevice* g_device = nullptr;
-bool g_deviceFailed = false;
+std::vector<std::unique_ptr<VulkanDevice>> g_devices;
+std::vector<dev_t> g_failedDevices; // GPUs where Vulkan couldn't be used
 
 PFN_vkVoidFunction get_proc(const char* name, VkInstance instance, VkDevice device)
 {
@@ -52,30 +56,106 @@ bool has_extension(const std::vector<VkExtensionProperties>& exts, const char* n
   });
 }
 
+// Glob of the Vulkan driver manifest (ICD) for the kernel driver of the
+// given DRM device, for VK_LOADER_DRIVERS_SELECT. Empty if unknown.
+std::string icd_glob_for_drm_device(const dev_t dev)
+{
+  char path[64];
+  std::snprintf(path, sizeof(path), "/sys/dev/char/%u:%u/device/driver", major(dev), minor(dev));
+  char target[256];
+  const ssize_t n = readlink(path, target, sizeof(target) - 1);
+  if (n <= 0)
+    return std::string();
+  target[n] = 0;
+  const char* name = std::strrchr(target, '/');
+  name = (name ? name + 1 : target);
+
+  if (std::strcmp(name, "amdgpu") == 0 || std::strcmp(name, "radeon") == 0)
+    return "*radeon*";
+  if (std::strcmp(name, "nvidia") == 0)
+    return "*nvidia*";
+  if (std::strcmp(name, "i915") == 0 || std::strcmp(name, "xe") == 0)
+    return "*intel*";
+  if (std::strcmp(name, "nouveau") == 0)
+    return "*nouveau*";
+  if (std::strcmp(name, "virtio-pci") == 0 || std::strcmp(name, "virtio_gpu") == 0)
+    return "*virtio*";
+  return std::string();
+}
+
+// Sets an environment variable while the object exists.
+class ScopedEnv {
+public:
+  ScopedEnv(const char* name, const std::string& value) : m_name(name)
+  {
+    if (const char* old = std::getenv(name)) {
+      m_hadValue = true;
+      m_oldValue = old;
+    }
+    if (!value.empty())
+      setenv(name, value.c_str(), 1);
+  }
+  ~ScopedEnv()
+  {
+    if (m_hadValue)
+      setenv(m_name, m_oldValue.c_str(), 1);
+    else
+      unsetenv(m_name);
+  }
+
+private:
+  const char* m_name;
+  bool m_hadValue = false;
+  std::string m_oldValue;
+};
+
 } // anonymous namespace
 
 // static
-VulkanDevice* VulkanDevice::get(wl_display* display)
+VulkanDevice* VulkanDevice::forDrmDevice(wl_display* display, const dev_t drmDevice)
 {
-  if (g_device)
-    return g_device;
-  if (g_deviceFailed || !display)
+  // Reuse an existing device for this GPU
+  for (auto& dev : g_devices) {
+    if (drmDevice == 0 || dev->isDrmDevice(drmDevice))
+      return dev.get();
+  }
+  if (!display ||
+      std::find(g_failedDevices.begin(), g_failedDevices.end(), drmDevice) != g_failedDevices.end())
     return nullptr;
 
-  auto dev = std::unique_ptr<VulkanDevice>(new VulkanDevice);
-  if (!dev->init(display)) {
-    g_deviceFailed = true;
-    return nullptr;
+  // Load only the driver of the requested GPU; if that fails (unknown
+  // driver, missing manifest), load all of them.
+  for (const bool selectDriver : { true, false }) {
+    if (selectDriver && (drmDevice == 0 || icd_glob_for_drm_device(drmDevice).empty()))
+      continue;
+    auto dev = std::unique_ptr<VulkanDevice>(new VulkanDevice);
+    if (dev->init(display, drmDevice, selectDriver)) {
+      g_devices.push_back(std::move(dev));
+      return g_devices.back().get();
+    }
   }
-  g_device = dev.release();
-  return g_device;
+  g_failedDevices.push_back(drmDevice);
+  return nullptr;
 }
 
 // static
-void VulkanDevice::destroy()
+void VulkanDevice::destroyUnused()
 {
-  delete g_device;
-  g_device = nullptr;
+  g_devices.erase(std::remove_if(g_devices.begin(),
+                                 g_devices.end(),
+                                 [](const auto& dev) { return dev->m_users <= 0; }),
+                  g_devices.end());
+}
+
+// static
+void VulkanDevice::destroyAll()
+{
+  g_devices.clear();
+}
+
+bool VulkanDevice::isDrmDevice(const dev_t dev) const
+{
+  return (m_hasDrmProps && dev != 0 && (dev == m_primaryNode || dev == m_renderNode));
 }
 
 VulkanDevice::~VulkanDevice()
@@ -92,8 +172,11 @@ VulkanDevice::~VulkanDevice()
     vkDestroyInstance(m_instance, nullptr);
 }
 
-bool VulkanDevice::init(wl_display* display)
+bool VulkanDevice::init(wl_display* display, const dev_t drmDevice, const bool selectDriver)
 {
+  ScopedEnv drivers("VK_LOADER_DRIVERS_SELECT",
+                    selectDriver ? icd_glob_for_drm_device(drmDevice) : std::string());
+
   // Instance
   uint32_t loaderVersion = VK_API_VERSION_1_0;
   auto enumVersion = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
@@ -142,6 +225,26 @@ bool VulkanDevice::init(wl_display* display)
   if (const char* env = std::getenv("LAF_VULKAN_DEVICE"))
     forced = std::atoi(env);
 
+  // DRM device numbers of a physical device (VK_EXT_physical_device_drm)
+  auto get_drm_nodes = [](VkPhysicalDevice pd, dev_t& primary, dev_t& render) -> bool {
+    uint32_t count = 0;
+    vkEnumerateDeviceExtensionProperties(pd, nullptr, &count, nullptr);
+    std::vector<VkExtensionProperties> exts(count);
+    vkEnumerateDeviceExtensionProperties(pd, nullptr, &count, exts.data());
+    if (!has_extension(exts, VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME))
+      return false;
+
+    VkPhysicalDeviceDrmPropertiesEXT drm = {};
+    drm.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT;
+    VkPhysicalDeviceProperties2 props2 = {};
+    props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    props2.pNext = &drm;
+    vkGetPhysicalDeviceProperties2(pd, &props2);
+    primary = (drm.hasPrimary ? makedev(drm.primaryMajor, drm.primaryMinor) : 0);
+    render = (drm.hasRender ? makedev(drm.renderMajor, drm.renderMinor) : 0);
+    return true;
+  };
+
   int bestScore = -1;
   for (size_t i = 0; i < devices.size(); ++i) {
     VkPhysicalDeviceProperties props;
@@ -159,11 +262,17 @@ bool VulkanDevice::init(wl_display* display)
           !vkGetPhysicalDeviceWaylandPresentationSupportKHR(devices[i], q, display))
         continue;
 
+      dev_t primary = 0, render = 0;
+      const bool hasDrm = get_drm_nodes(devices[i], primary, render);
+
       int score = 1;
       if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
         score = 3;
       else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
         score = 2;
+      // The GPU asked by the compositor wins
+      if (drmDevice != 0 && hasDrm && (drmDevice == primary || drmDevice == render))
+        score = 50;
       if (forced >= 0)
         score = (int(i) == forced ? 100 : 0);
 
@@ -171,6 +280,9 @@ bool VulkanDevice::init(wl_display* display)
         bestScore = score;
         m_physicalDevice = devices[i];
         m_queueFamily = q;
+        m_hasDrmProps = hasDrm;
+        m_primaryNode = primary;
+        m_renderNode = render;
       }
       break;
     }
@@ -179,10 +291,19 @@ bool VulkanDevice::init(wl_display* display)
     LOG(ERROR, "VK: No Vulkan device can present to Wayland\n");
     return false;
   }
+  if (drmDevice != 0 && selectDriver && !isDrmDevice(drmDevice)) {
+    LOG(ERROR, "VK: The requested GPU wasn't found with the selected driver\n");
+    return false;
+  }
   {
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(m_physicalDevice, &props);
-    LOG(INFO, "VK: Using %s\n", props.deviceName);
+    LOG(INFO,
+        "VK: Using %s (DRM %u:%u, %s)\n",
+        props.deviceName,
+        major(m_renderNode),
+        minor(m_renderNode),
+        selectDriver ? "only its driver loaded" : "all drivers loaded");
   }
 
   // Device
