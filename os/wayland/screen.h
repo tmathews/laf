@@ -26,6 +26,8 @@ public:
     : m_isPrimary(primary)
     , m_handle(output ? output->output : nullptr)
   {
+    if (output)
+      m_scaleFactor = output->scaleFactor();
     if (output && output->width > 0 && output->height > 0)
       m_bounds = gfx::Rect(0, 0, output->width, output->height);
     else
@@ -40,12 +42,14 @@ public:
     // TODO Use the color-management-v1 protocol
     return System::instance()->makeColorSpace(gfx::ColorSpace::MakeSRGB());
   }
+  double scaleFactor() const override { return m_scaleFactor; }
   void* nativeHandle() const override { return m_handle; }
 
 private:
   bool m_isPrimary;
   void* m_handle;
   gfx::Rect m_bounds;
+  double m_scaleFactor = 1.0;
 };
 
 } // namespace os

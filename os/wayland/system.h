@@ -41,8 +41,13 @@ public:
   CursorRef makeCursor(const Surface* surface, const gfx::Point& focus, int scale) override;
 
   // Wayland clients don't know where the pointer is outside their
-  // windows. Prefer the position from mouse events.
-  gfx::Point mousePosition() const override { return gfx::Point(0, 0); }
+  // windows: this is the last position inside one of our windows
+  // (which have their origin at 0,0). Prefer mouse event positions.
+  gfx::Point mousePosition() const override
+  {
+    Wayland* wl = Wayland::instance();
+    return (wl ? wl->pointerPosition() : gfx::Point(0, 0));
+  }
   void setMousePosition(const gfx::Point& screenPosition) override {}
 
   // Reading pixels from the screen requires the

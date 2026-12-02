@@ -31,6 +31,8 @@ struct wl_surface;
 struct xdg_surface;
 struct xdg_toplevel;
 struct zxdg_toplevel_decoration_v1;
+struct wp_fractional_scale_v1;
+struct wp_viewport;
 
 namespace os {
 
@@ -84,7 +86,12 @@ public:
 
   // Used by the Wayland seat code (wayland.cpp)
   wl_surface* wlSurface() const { return m_surface; }
-  int bufferScale() const { return m_bufferScale; }
+  // Buffer pixels per logical (surface) unit. Fractional when the
+  // compositor supports fractional-scale-v1 + viewporter.
+  double scaleFactor() const;
+  // Integer scale for the cursor images.
+  int cursorScale() const;
+  gfx::Point surfaceToBuffer(int32_t fixedX, int32_t fixedY) const;
   gfx::Point surfaceToLaf(int32_t fixedX, int32_t fixedY) const;
   void queueMouseEvent(Event& ev);
   bool hasCustomCursor() const { return m_customCursor != nullptr; }
@@ -95,6 +102,7 @@ public:
   void onSurfaceEnter(wl_output* output);
   void onSurfaceLeave(wl_output* output);
   void onPreferredBufferScale(int32_t scale);
+  void onFractionalScale(uint32_t scale120);
   void onXdgSurfaceConfigure(uint32_t serial);
   void onToplevelConfigure(int32_t width, int32_t height, const std::vector<uint32_t>& states);
   void onToplevelClose();
@@ -112,7 +120,11 @@ protected:
 private:
   void createRole();
   void destroyRole();
+  bool isFractional() const { return m_viewport != nullptr; }
+  gfx::Size toPhysical(const gfx::Size& logical) const;
+  gfx::Size toLogical(const gfx::Size& physical) const;
   void updateBufferScale();
+  void applyLogicalSize();
   void resizeTo(const gfx::Size& size);
   void requestPresent();
   void present();
@@ -123,6 +135,8 @@ private:
   xdg_surface* m_xdgSurface = nullptr;
   xdg_toplevel* m_xdgToplevel = nullptr;
   zxdg_toplevel_decoration_v1* m_decoration = nullptr;
+  wp_viewport* m_viewport = nullptr;
+  wp_fractional_scale_v1* m_fractionalScale = nullptr;
   wl_callback* m_frameCallback = nullptr;
 
   std::array<ShmBuffer, 3> m_buffers;
@@ -134,6 +148,8 @@ private:
   int m_scale;
   int m_bufferScale = 1;
   int m_preferredBufferScale = 0; // 0 = not sent by the compositor
+  uint32_t m_scale120 = 120;      // Fractional scale (in 120ths)
+  gfx::Size m_logicalSize;        // Surface size in logical units
   gfx::Size m_size;               // In buffer pixels
   gfx::Size m_restoredSize;       // Size before maximize/fullscreen
   gfx::Size m_pendingSize;        // From the last xdg_toplevel.configure (logical)

@@ -18,7 +18,10 @@
 #include "os/wayland/window.h"
 
 #include "cursor-shape-v1-client-protocol.h"
+#include "fractional-scale-v1-client-protocol.h"
+#include "viewporter-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
+#include "xdg-output-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 #include <linux/input-event-codes.h>
@@ -97,6 +100,23 @@ const wl_output_listener g_outputListener = {
   },
   // description
   [](void*, wl_output*, const char*) {},
+};
+
+const zxdg_output_v1_listener g_xdgOutputListener = {
+  // logical_position
+  [](void*, zxdg_output_v1*, int32_t, int32_t) {},
+  // logical_size
+  [](void* data, zxdg_output_v1*, int32_t width, int32_t height) {
+    auto* out = static_cast<OutputWayland*>(data);
+    out->logicalWidth = width;
+    out->logicalHeight = height;
+  },
+  // done (deprecated since v3)
+  [](void*, zxdg_output_v1*) {},
+  // name (v2)
+  [](void*, zxdg_output_v1*, const char*) {},
+  // description (v2)
+  [](void*, zxdg_output_v1*, const char*) {},
 };
 
 const wl_seat_listener g_seatListener = {
@@ -251,6 +271,17 @@ const char* get_cursor_theme_name(const NativeCursor cursor)
 
 } // anonymous namespace
 
+double OutputWayland::scaleFactor() const
+{
+  // The mode size is in device pixels and the xdg-output size in
+  // logical units (both can be rotated, so compare the longest sides).
+  const int device = std::max(width, height);
+  const int logical = std::max(logicalWidth, logicalHeight);
+  if (device > 0 && logical > 0)
+    return double(device) / double(logical);
+  return double(std::max(1, scale));
+}
+
 // static
 Wayland* Wayland::instance()
 {
@@ -302,9 +333,17 @@ Wayland::~Wayland()
     wl_cursor_theme_destroy(m_cursorTheme);
   if (m_cursorShapeManager)
     wp_cursor_shape_manager_v1_destroy(m_cursorShapeManager);
+  if (m_fractionalScaleManager)
+    wp_fractional_scale_manager_v1_destroy(m_fractionalScaleManager);
+  if (m_viewporter)
+    wp_viewporter_destroy(m_viewporter);
+  if (m_xdgOutputManager)
+    zxdg_output_manager_v1_destroy(m_xdgOutputManager);
   if (m_decorationManager)
     zxdg_decoration_manager_v1_destroy(m_decorationManager);
   for (auto& out : m_outputs) {
+    if (out->xdgOutput)
+      zxdg_output_v1_destroy(out->xdgOutput);
     if (wl_output_get_version(out->output) >= WL_OUTPUT_RELEASE_SINCE_VERSION)
       wl_output_release(out->output);
     else
@@ -362,6 +401,22 @@ bool Wayland::init()
   }
 
   m_cursorSurface = wl_compositor_create_surface(m_compositor);
+
+  for (const auto& out : m_outputs) {
+    LOG(VERBOSE,
+        "WL: Output %s %dx%d scale=%d factor=%.3f\n",
+        out->name.c_str(),
+        out->width,
+        out->height,
+        out->scale,
+        out->scaleFactor());
+  }
+  LOG(VERBOSE,
+      "WL: fractional-scale=%s viewporter=%s cursor-shape=%s xdg-decoration=%s\n",
+      m_fractionalScaleManager ? "yes" : "no",
+      m_viewporter ? "yes" : "no",
+      m_cursorShapeManager ? "yes" : "no",
+      m_decorationManager ? "yes" : "no");
   return true;
 }
 
@@ -402,16 +457,38 @@ void Wayland::onGlobal(wl_registry* registry,
     out->globalName = name;
     out->output = static_cast<wl_output*>(bind(&wl_output_interface, kOutputVersion));
     wl_output_add_listener(out->output, &g_outputListener, out.get());
+    createXdgOutput(out.get());
     m_outputs.push_back(std::move(out));
   }
   else if (std::strcmp(iface, zxdg_decoration_manager_v1_interface.name) == 0) {
     m_decorationManager = static_cast<zxdg_decoration_manager_v1*>(
       bind(&zxdg_decoration_manager_v1_interface, 1));
   }
+  else if (std::strcmp(iface, zxdg_output_manager_v1_interface.name) == 0) {
+    m_xdgOutputManager = static_cast<zxdg_output_manager_v1*>(
+      bind(&zxdg_output_manager_v1_interface, 3));
+    for (auto& out : m_outputs)
+      createXdgOutput(out.get());
+  }
+  else if (std::strcmp(iface, wp_viewporter_interface.name) == 0) {
+    m_viewporter = static_cast<wp_viewporter*>(bind(&wp_viewporter_interface, 1));
+  }
+  else if (std::strcmp(iface, wp_fractional_scale_manager_v1_interface.name) == 0) {
+    m_fractionalScaleManager = static_cast<wp_fractional_scale_manager_v1*>(
+      bind(&wp_fractional_scale_manager_v1_interface, 1));
+  }
   else if (std::strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0) {
     m_cursorShapeManager = static_cast<wp_cursor_shape_manager_v1*>(
       bind(&wp_cursor_shape_manager_v1_interface, 1));
   }
+}
+
+void Wayland::createXdgOutput(OutputWayland* out)
+{
+  if (!m_xdgOutputManager || out->xdgOutput)
+    return;
+  out->xdgOutput = zxdg_output_manager_v1_get_xdg_output(m_xdgOutputManager, out->output);
+  zxdg_output_v1_add_listener(out->xdgOutput, &g_xdgOutputListener, out);
 }
 
 void Wayland::onGlobalRemove(const uint32_t name)
@@ -420,6 +497,8 @@ void Wayland::onGlobalRemove(const uint32_t name)
     return out->globalName == name;
   });
   if (it != m_outputs.end()) {
+    if ((*it)->xdgOutput)
+      zxdg_output_v1_destroy((*it)->xdgOutput);
     wl_output_destroy((*it)->output);
     m_outputs.erase(it);
   }
@@ -458,6 +537,8 @@ WindowWayland* Wayland::windowFromSurface(wl_surface* surface) const
 
 void Wayland::forgetWindowFocus(WindowWayland* window)
 {
+  if (m_lastPointerWindow == window)
+    m_lastPointerWindow = nullptr;
   if (m_pointerFocus == window)
     m_pointerFocus = nullptr;
   if (m_keyboardFocus == window) {
@@ -538,6 +619,7 @@ void Wayland::onPointerEnter(const uint32_t serial,
   m_pointerY = y;
   if (!m_pointerFocus)
     return;
+  m_lastPointerWindow = m_pointerFocus;
 
   updateCursor(m_pointerFocus);
 
@@ -663,7 +745,7 @@ void Wayland::onPointerFrame()
   }
   else {
     for (int i = 0; i < 2; ++i) {
-      const double v = axis.value[i] * m_pointerFocus->bufferScale() / m_pointerFocus->scale() +
+      const double v = axis.value[i] * m_pointerFocus->scaleFactor() / m_pointerFocus->scale() +
                        m_preciseRemainder[i];
       const int px = int(std::trunc(v));
       m_preciseRemainder[i] = v - px;
@@ -683,6 +765,13 @@ void Wayland::onPointerFrame()
   m_pointerFocus->queueMouseEvent(ev);
 }
 
+gfx::Point Wayland::pointerPosition() const
+{
+  if (!m_lastPointerWindow)
+    return gfx::Point(0, 0);
+  return m_lastPointerWindow->surfaceToBuffer(m_pointerX, m_pointerY);
+}
+
 // ---------------------------------------------------------------------
 // Cursor
 
@@ -691,7 +780,7 @@ void Wayland::updateCursor(WindowWayland* window)
   if (!m_pointer || !window || window != m_pointerFocus)
     return;
 
-  const int scale = window->bufferScale();
+  const int scale = window->cursorScale();
 
   if (window->hasCustomCursor()) {
     setCustomCursor(static_cast<CursorWayland*>(window->customCursor().get()), scale);

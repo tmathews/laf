@@ -35,8 +35,12 @@ struct xkb_context;
 struct xkb_keymap;
 struct xkb_state;
 struct zxdg_decoration_manager_v1;
+struct zxdg_output_manager_v1;
+struct zxdg_output_v1;
 struct wp_cursor_shape_manager_v1;
 struct wp_cursor_shape_device_v1;
+struct wp_fractional_scale_manager_v1;
+struct wp_viewporter;
 
 namespace os {
 
@@ -46,11 +50,17 @@ class WindowWayland;
 // A wl_output as advertised by the compositor.
 struct OutputWayland {
   wl_output* output = nullptr;
+  zxdg_output_v1* xdgOutput = nullptr;
   uint32_t globalName = 0;
   int scale = 1;
   int width = 0; // Current mode size in pixels
   int height = 0;
+  int logicalWidth = 0; // Size in logical units (from xdg-output)
+  int logicalHeight = 0;
   std::string name;
+
+  // Desktop scaling of this output (can be fractional, e.g. 1.5).
+  double scaleFactor() const;
 };
 
 // Connection to the Wayland compositor and the global objects bound
@@ -82,6 +92,11 @@ public:
   xdg_wm_base* wmBase() const { return m_wmBase; }
   wl_seat* seat() const { return m_seat; }
   zxdg_decoration_manager_v1* decorationManager() const { return m_decorationManager; }
+  wp_viewporter* viewporter() const { return m_viewporter; }
+  wp_fractional_scale_manager_v1* fractionalScaleManager() const
+  {
+    return m_fractionalScaleManager;
+  }
 
   // File descriptor of the display connection (to poll() it).
   int fd() const;
@@ -107,6 +122,11 @@ public:
   // to start interactive moves/resizes.
   uint32_t lastInputSerial() const { return m_lastInputSerial; }
 
+  // Last known pointer position in buffer pixels of the window
+  // that has (or had) the pointer. As windows have their origin at
+  // (0, 0), this is the "screen" position for laf.
+  gfx::Point pointerPosition() const;
+
   // Updates the pointer cursor if the given window has the pointer
   // focus.
   void updateCursor(WindowWayland* window);
@@ -119,6 +139,7 @@ public:
   // listener tables in wayland.cpp).
   void onGlobal(wl_registry* registry, uint32_t name, const char* interface, uint32_t version);
   void onGlobalRemove(uint32_t name);
+  void createXdgOutput(OutputWayland* out);
   void onSeatCapabilities(uint32_t caps);
 
   void onPointerEnter(uint32_t serial, wl_surface* surface, int32_t x, int32_t y);
@@ -159,6 +180,9 @@ private:
   uint32_t m_seatVersion = 0;
   zxdg_decoration_manager_v1* m_decorationManager = nullptr;
   wp_cursor_shape_manager_v1* m_cursorShapeManager = nullptr;
+  wp_viewporter* m_viewporter = nullptr;
+  zxdg_output_manager_v1* m_xdgOutputManager = nullptr;
+  wp_fractional_scale_manager_v1* m_fractionalScaleManager = nullptr;
   std::vector<std::unique_ptr<OutputWayland>> m_outputs;
 
   std::set<WindowWayland*> m_windows;
@@ -167,6 +191,7 @@ private:
   wl_pointer* m_pointer = nullptr;
   wp_cursor_shape_device_v1* m_cursorShapeDevice = nullptr;
   WindowWayland* m_pointerFocus = nullptr;
+  WindowWayland* m_lastPointerWindow = nullptr;
   uint32_t m_pointerEnterSerial = 0;
   int32_t m_pointerX = 0; // wl_fixed_t surface-local coordinates
   int32_t m_pointerY = 0;

@@ -19,6 +19,8 @@
 #include "os/wayland/wayland.h"
 #include "os/window_spec.h"
 
+#include "fractional-scale-v1-client-protocol.h"
+#include "viewporter-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
@@ -26,6 +28,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 
 #define LAF_WL_DOUBLE_CLICK_TIMEOUT 250
@@ -73,6 +76,13 @@ const xdg_toplevel_listener g_toplevelListener = {
   [](void*, xdg_toplevel*, int32_t, int32_t) {},
   // wm_capabilities (v5)
   [](void*, xdg_toplevel*, wl_array*) {},
+};
+
+const wp_fractional_scale_v1_listener g_fractionalScaleListener = {
+  // preferred_scale
+  [](void* data, wp_fractional_scale_v1*, uint32_t scale120) {
+    static_cast<WindowWayland*>(data)->onFractionalScale(scale120);
+  },
 };
 
 const wl_callback_listener g_frameListener = {
@@ -125,7 +135,24 @@ WindowWayland::WindowWayland(const WindowSpec& spec)
   // where the window is.
   if (!wl->outputs().empty())
     m_bufferScale = wl->outputs().front()->scale;
-  wl_surface_set_buffer_scale(m_surface, m_bufferScale);
+
+  // With fractional-scale-v1 + viewporter we draw buffers at the exact
+  // size in device pixels (e.g. 1.5x) and tell the compositor the
+  // logical size with the viewport, so nothing is resampled. Without
+  // them we use integer buffer scales.
+  if (wl->viewporter() && wl->fractionalScaleManager()) {
+    m_viewport = wp_viewporter_get_viewport(wl->viewporter(), m_surface);
+    m_fractionalScale =
+      wp_fractional_scale_manager_v1_get_fractional_scale(wl->fractionalScaleManager(), m_surface);
+    wp_fractional_scale_v1_add_listener(m_fractionalScale, &g_fractionalScaleListener, this);
+    m_scale120 = (wl->outputs().empty() ?
+                    uint32_t(m_bufferScale) * 120 :
+                    uint32_t(std::lround(wl->outputs().front()->scaleFactor() * 120.0)));
+  }
+  else {
+    wl_surface_set_buffer_scale(m_surface, m_bufferScale);
+  }
+  m_logicalSize = toLogical(m_size);
 
   wl->addWindow(this);
   createRole();
@@ -154,6 +181,10 @@ WindowWayland::~WindowWayland()
     buf.destroy();
 
   destroyRole();
+  if (m_fractionalScale)
+    wp_fractional_scale_v1_destroy(m_fractionalScale);
+  if (m_viewport)
+    wp_viewport_destroy(m_viewport);
   if (m_surface)
     wl_surface_destroy(m_surface);
 
@@ -175,7 +206,7 @@ void WindowWayland::createRole()
     xdg_toplevel_set_title(m_xdgToplevel, m_title.c_str());
 
   if (!m_resizable) {
-    const gfx::Size logical(m_size.w / m_bufferScale, m_size.h / m_bufferScale);
+    const gfx::Size logical = toLogical(m_size);
     xdg_toplevel_set_min_size(m_xdgToplevel, logical.w, logical.h);
     xdg_toplevel_set_max_size(m_xdgToplevel, logical.w, logical.h);
   }
@@ -391,11 +422,49 @@ void WindowWayland::performWindowAction(const WindowAction action, const Event* 
   wl_display_flush(wl->display());
 }
 
+double WindowWayland::scaleFactor() const
+{
+  if (isFractional())
+    return double(m_scale120) / 120.0;
+  return double(m_bufferScale);
+}
+
+int WindowWayland::cursorScale() const
+{
+  return std::max(1, int(std::ceil(scaleFactor())));
+}
+
+gfx::Size WindowWayland::toPhysical(const gfx::Size& logical) const
+{
+  if (isFractional()) {
+    // Rounding as described by fractional-scale-v1
+    const double f = scaleFactor();
+    return gfx::Size(int(std::lround(logical.w * f)), int(std::lround(logical.h * f)));
+  }
+  return gfx::Size(logical.w * m_bufferScale, logical.h * m_bufferScale);
+}
+
+gfx::Size WindowWayland::toLogical(const gfx::Size& physical) const
+{
+  if (isFractional()) {
+    const double f = scaleFactor();
+    return gfx::Size(std::max(1, int(std::lround(physical.w / f))),
+                     std::max(1, int(std::lround(physical.h / f))));
+  }
+  return gfx::Size(std::max(1, physical.w / m_bufferScale),
+                   std::max(1, physical.h / m_bufferScale));
+}
+
+gfx::Point WindowWayland::surfaceToBuffer(const int32_t fixedX, const int32_t fixedY) const
+{
+  const double f = scaleFactor();
+  return gfx::Point(int(wl_fixed_to_double(fixedX) * f), int(wl_fixed_to_double(fixedY) * f));
+}
+
 gfx::Point WindowWayland::surfaceToLaf(const int32_t fixedX, const int32_t fixedY) const
 {
-  const double x = wl_fixed_to_double(fixedX) * m_bufferScale;
-  const double y = wl_fixed_to_double(fixedY) * m_bufferScale;
-  return gfx::Point(int(x) / m_scale, int(y) / m_scale);
+  const gfx::Point pt = surfaceToBuffer(fixedX, fixedY);
+  return gfx::Point(pt.x / m_scale, pt.y / m_scale);
 }
 
 bool WindowWayland::isDoubleClickEvent(const Event& event) const
@@ -461,8 +530,35 @@ void WindowWayland::onPreferredBufferScale(const int32_t scale)
   updateBufferScale();
 }
 
+void WindowWayland::onFractionalScale(const uint32_t scale120)
+{
+  if (scale120 == 0 || scale120 == m_scale120)
+    return;
+
+  // Keep the same logical size with the new scale.
+  m_scale120 = scale120;
+  applyLogicalSize();
+
+  if (Wayland* wl = Wayland::instance())
+    wl->updateCursor(this);
+}
+
+void WindowWayland::applyLogicalSize()
+{
+  const gfx::Size logical = m_logicalSize;
+  resizeTo(toPhysical(logical));
+  m_logicalSize = logical;
+  // The viewport destination changes even if the buffer size doesn't.
+  m_needsCommit = true;
+  requestPresent();
+}
+
 void WindowWayland::updateBufferScale()
 {
+  // The fractional scale (if available) replaces the integer one.
+  if (isFractional())
+    return;
+
   int scale = m_preferredBufferScale;
 
   // Before wl_surface v6 we use the highest scale of the outputs the
@@ -482,10 +578,9 @@ void WindowWayland::updateBufferScale()
     return;
 
   // Keep the same logical size with the new buffer scale.
-  const gfx::Size logical(m_size.w / m_bufferScale, m_size.h / m_bufferScale);
   m_bufferScale = scale;
   wl_surface_set_buffer_scale(m_surface, m_bufferScale);
-  resizeTo(gfx::Size(logical.w * m_bufferScale, logical.h * m_bufferScale));
+  applyLogicalSize();
 
   if (Wayland* wl = Wayland::instance())
     wl->updateCursor(this);
@@ -530,10 +625,15 @@ void WindowWayland::onXdgSurfaceConfigure(const uint32_t serial)
 
   // A 0x0 size means "choose your own size".
   gfx::Size newSize = m_size;
-  if (m_pendingSize.w > 0 && m_pendingSize.h > 0)
-    newSize = gfx::Size(m_pendingSize.w * m_bufferScale, m_pendingSize.h * m_bufferScale);
-  else if (!m_maximized && !m_fullscreen && (m_restoredSize.w > 0 && m_restoredSize.h > 0))
+  gfx::Size newLogical = m_logicalSize;
+  if (m_pendingSize.w > 0 && m_pendingSize.h > 0) {
+    newLogical = m_pendingSize;
+    newSize = toPhysical(newLogical);
+  }
+  else if (!m_maximized && !m_fullscreen && (m_restoredSize.w > 0 && m_restoredSize.h > 0)) {
     newSize = m_restoredSize;
+    newLogical = toLogical(newSize);
+  }
 
   const bool firstConfigure = !m_configured;
   m_configured = true;
@@ -543,11 +643,22 @@ void WindowWayland::onXdgSurfaceConfigure(const uint32_t serial)
     // doesn't call onResize() in this case). The size is used when
     // the derived class creates its surface.
     resizeTo(newSize);
+    m_logicalSize = newLogical;
     return;
   }
 
-  if (newSize != m_size)
+  const bool logicalChanged = (newLogical != m_logicalSize);
+  if (newSize != m_size) {
     resizeTo(newSize);
+    m_logicalSize = newLogical;
+    m_needsCommit = true;
+    requestPresent();
+  }
+  else if (logicalChanged) {
+    m_logicalSize = newLogical;
+    m_needsCommit = true;
+    requestPresent();
+  }
   else if (firstConfigure) {
     // Mapped again after setVisible(true): repaint everything.
     for (auto& buf : m_buffers)
@@ -571,10 +682,14 @@ void WindowWayland::onToplevelClose()
 
 void WindowWayland::resizeTo(const gfx::Size& size)
 {
-  // The buffer size must be a multiple of the buffer scale.
   gfx::Size sz(std::max(1, size.w), std::max(1, size.h));
-  sz.w = std::max(m_bufferScale, sz.w - sz.w % m_bufferScale);
-  sz.h = std::max(m_bufferScale, sz.h - sz.h % m_bufferScale);
+  if (!isFractional()) {
+    // The buffer size must be a multiple of the buffer scale.
+    sz.w = std::max(m_bufferScale, sz.w - sz.w % m_bufferScale);
+    sz.h = std::max(m_bufferScale, sz.h - sz.h % m_bufferScale);
+  }
+  // Callers that know the exact logical size overwrite this.
+  m_logicalSize = toLogical(sz);
   if (sz == m_size && !m_constructing)
     return;
 
@@ -662,6 +777,8 @@ void WindowWayland::present()
     onPaint(buf->data(), buf->stride(), buf->size(), rc);
   buf->stale.clear();
 
+  if (m_viewport)
+    wp_viewport_set_destination(m_viewport, m_logicalSize.w, m_logicalSize.h);
   wl_surface_attach(m_surface, buf->buffer(), 0, 0);
   for (const gfx::Rect& rc : m_damage)
     wl_surface_damage_buffer(m_surface, rc.x, rc.y, rc.w, rc.h);
