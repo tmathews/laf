@@ -28,7 +28,10 @@ class WindowWayland;
 // caret is (to show the candidates window there), and the committed
 // text is received as KeyDown events with unicode characters.
 //
-// TODO Show the preedit (pre-edit) text in the text field.
+// The preedit (text being composed) is shown by inserting it in the
+// text field as regular characters (the last one marked as a dead key,
+// so it's shown selected), and removing it with backspaces when it
+// changes or the text is committed (laf has no preedit API).
 class TextInputWayland {
 public:
   TextInputWayland(Wayland* wl, zwp_text_input_manager_v3* manager, wl_seat* seat);
@@ -43,10 +46,13 @@ public:
   void onEnter(wl_surface* surface);
   void onLeave(wl_surface* surface);
   void onCommitString(const char* text);
+  void onPreeditString(const char* text);
   void onDone(uint32_t serial);
 
 private:
   void apply();
+  void queueChar(int unicodeChar, bool deadKey);
+  void queueBackspace();
 
   Wayland* m_wl;
   zwp_text_input_v3* m_textInput = nullptr;
@@ -56,6 +62,8 @@ private:
   bool m_enabled = false;            // We sent enable()
   gfx::Point m_caretPos;
   std::string m_pendingCommit;
+  std::string m_pendingPreedit;
+  int m_shownPreeditLength = 0; // Characters of preedit inserted in the field
 };
 
 } // namespace os

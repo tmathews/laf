@@ -34,7 +34,9 @@ zwp_text_input_v3_listener make_listener()
   l.leave = [](void* data, zwp_text_input_v3*, wl_surface* surface) {
     static_cast<TextInputWayland*>(data)->onLeave(surface);
   };
-  l.preedit_string = [](void*, zwp_text_input_v3*, const char*, int32_t, int32_t) {};
+  l.preedit_string = [](void* data, zwp_text_input_v3*, const char* text, int32_t, int32_t) {
+    static_cast<TextInputWayland*>(data)->onPreeditString(text);
+  };
   l.commit_string = [](void* data, zwp_text_input_v3*, const char* text) {
     static_cast<TextInputWayland*>(data)->onCommitString(text);
   };
@@ -105,6 +107,10 @@ void TextInputWayland::apply()
     zwp_text_input_v3_commit(m_textInput);
   }
   else if (m_enabled) {
+    // The field lost the focus: we cannot remove the preedit we
+    // inserted (the next field would receive the backspaces).
+    m_shownPreeditLength = 0;
+    m_pendingPreedit.clear();
     zwp_text_input_v3_disable(m_textInput);
     zwp_text_input_v3_commit(m_textInput);
     m_enabled = false;
@@ -126,6 +132,8 @@ void TextInputWayland::onLeave(wl_surface* surface)
     m_focus = nullptr;
   m_enabled = false;
   m_pendingCommit.clear();
+  m_pendingPreedit.clear();
+  m_shownPreeditLength = 0;
 }
 
 void TextInputWayland::onCommitString(const char* text)
@@ -133,25 +141,59 @@ void TextInputWayland::onCommitString(const char* text)
   m_pendingCommit = (text ? text : "");
 }
 
+void TextInputWayland::onPreeditString(const char* text)
+{
+  m_pendingPreedit = (text ? text : "");
+}
+
+void TextInputWayland::queueChar(const int unicodeChar, const bool deadKey)
+{
+  Event ev;
+  ev.setType(Event::KeyDown);
+  ev.setScancode(kKeyNil);
+  ev.setUnicodeChar(base::codepoint_t(unicodeChar));
+  ev.setDeadKey(deadKey);
+  ev.setModifiers(kKeyNoneModifier);
+  m_focus->queueEvent(ev);
+}
+
+void TextInputWayland::queueBackspace()
+{
+  Event ev;
+  ev.setType(Event::KeyDown);
+  ev.setScancode(kKeyBackspace);
+  ev.setModifiers(kKeyNoneModifier);
+  m_focus->queueEvent(ev);
+  ev.setType(Event::KeyUp);
+  m_focus->queueEvent(ev);
+}
+
 void TextInputWayland::onDone(uint32_t)
 {
-  if (m_pendingCommit.empty() || !m_focus) {
-    m_pendingCommit.clear();
+  // A done event applies the pending state: the preedit is replaced
+  // (or removed if no preedit_string was sent), then the committed text
+  // is inserted.
+  const std::string commit = std::move(m_pendingCommit);
+  const std::string preedit = std::move(m_pendingPreedit);
+  m_pendingCommit.clear();
+  m_pendingPreedit.clear();
+  if (!m_focus)
     return;
-  }
+
+  // Remove the previous preedit
+  for (; m_shownPreeditLength > 0; --m_shownPreeditLength)
+    queueBackspace();
 
   // Each committed character is sent as a KeyDown event (as the
   // Windows IME and macOS do).
-  const std::wstring chars = base::from_utf8(m_pendingCommit);
-  m_pendingCommit.clear();
-  for (const wchar_t chr : chars) {
-    Event ev;
-    ev.setType(Event::KeyDown);
-    ev.setScancode(kKeyNil);
-    ev.setUnicodeChar(base::codepoint_t(chr));
-    ev.setModifiers(kKeyNoneModifier);
-    m_focus->queueEvent(ev);
-  }
+  for (const wchar_t chr : base::from_utf8(commit))
+    queueChar(int(chr), false);
+
+  // Show the new preedit
+  const std::wstring chars = base::from_utf8(preedit);
+  for (size_t i = 0; i < chars.size(); ++i)
+    queueChar(int(chars[i]), i + 1 == chars.size());
+  m_shownPreeditLength = int(chars.size());
 }
 
 } // namespace os
