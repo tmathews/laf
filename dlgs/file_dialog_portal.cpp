@@ -21,10 +21,14 @@
   #include <wayland-client.h>
 #endif
 
+#include "dlgs/pick_color.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <functional>
 #include <memory>
+#include <poll.h>
 #include <random>
 #include <string>
 #include <vector>
@@ -280,8 +284,8 @@ const wl_registry_listener ExportedWindow::s_registryListener = {
   [](void* data, wl_registry* registry, uint32_t name, const char* iface, uint32_t) {
     auto* self = static_cast<ExportedWindow*>(data);
     if (std::strcmp(iface, zxdg_exporter_v2_interface.name) == 0 && !self->m_exporter) {
-      self->m_exporter =
-        static_cast<zxdg_exporter_v2*>(wl_registry_bind(registry, name, &zxdg_exporter_v2_interface, 1));
+      self->m_exporter = static_cast<zxdg_exporter_v2*>(
+        wl_registry_bind(registry, name, &zxdg_exporter_v2_interface, 1));
     }
   },
   [](void*, wl_registry*, uint32_t) {},
@@ -294,6 +298,151 @@ const zxdg_exported_v2_listener ExportedWindow::s_exportedListener = {
 };
 
 #endif // LAF_DLGS_WAYLAND
+
+// One request to an xdg-desktop-portal method that answers with an
+// org.freedesktop.portal.Request::Response signal.
+class PortalRequest {
+public:
+  explicit PortalRequest(void* windowNative)
+  {
+    DBusError err;
+    dbus_error_init(&err);
+    // Private connection: we read messages from it in a loop and must
+    // not steal them from other users of the shared connection.
+    m_conn.reset(dbus_bus_get_private(DBUS_BUS_SESSION, &err));
+    if (!m_conn) {
+      LOG(ERROR, "DLGS: Cannot connect to the session bus: %s\n", err.message);
+      dbus_error_free(&err);
+      return;
+    }
+    dbus_connection_set_exit_on_disconnect(m_conn.get(), FALSE);
+
+#if LAF_DLGS_WAYLAND
+    if (windowNative) {
+      auto* surface = static_cast<wl_surface*>(windowNative);
+      m_exported = std::make_unique<ExportedWindow>(surface);
+      m_parent = m_exported->parentWindow();
+      m_wlDisplay = wl_proxy_get_display(reinterpret_cast<wl_proxy*>(surface));
+    }
+#endif
+
+    // Subscribe to the Response signal before calling the method (the
+    // request path is predictable from our unique name and a token).
+    m_token = random_token();
+    std::string sender = dbus_bus_get_unique_name(m_conn.get());
+    if (!sender.empty() && sender[0] == ':')
+      sender.erase(0, 1);
+    std::replace(sender.begin(), sender.end(), '.', '_');
+    m_requestPath = std::string(kPortalPath) + "/request/" + sender + "/" + m_token;
+    addMatch(m_requestPath);
+  }
+
+  bool ok() const { return m_conn != nullptr; }
+  const std::string& parentWindow() const { return m_parent; }
+  const std::string& token() const { return m_token; }
+
+  // Calls the method (fillArgs appends its arguments) and waits for the
+  // Response signal. Returns nullptr if there is no portal or it fails.
+  MessagePtr call(const char* iface,
+                  const char* method,
+                  const std::function<void(DBusMessageIter*)>& fillArgs)
+  {
+    MessagePtr msg(dbus_message_new_method_call(kPortalService, kPortalPath, iface, method));
+    DBusMessageIter args;
+    dbus_message_iter_init_append(msg.get(), &args);
+    fillArgs(&args);
+
+    DBusError err;
+    dbus_error_init(&err);
+    MessagePtr reply(
+      dbus_connection_send_with_reply_and_block(m_conn.get(), msg.get(), 5000, &err));
+    if (!reply) {
+      LOG(ERROR, "DLGS: %s.%s not available: %s\n", iface, method, err.message);
+      dbus_error_free(&err);
+      return nullptr;
+    }
+
+    // Old portals don't use the predictable path
+    const char* handle = nullptr;
+    if (dbus_message_get_args(reply.get(), &err, DBUS_TYPE_OBJECT_PATH, &handle, DBUS_TYPE_INVALID) &&
+        handle && m_requestPath != handle) {
+      m_requestPath = handle;
+      addMatch(m_requestPath);
+    }
+    dbus_error_free(&err);
+
+    return waitResponse();
+  }
+
+private:
+  void addMatch(const std::string& path)
+  {
+    const std::string rule = "type='signal',interface='" + std::string(kRequestIface) +
+                             "',member='Response',path='" + path + "'";
+    dbus_bus_add_match(m_conn.get(), rule.c_str(), nullptr);
+  }
+
+  MessagePtr waitResponse()
+  {
+    DBusConnection* conn = m_conn.get();
+    int dbusFd = -1;
+    dbus_connection_get_unix_fd(conn, &dbusFd);
+
+    while (dbus_connection_get_is_connected(conn)) {
+      dbus_connection_read_write(conn, 0);
+      while (DBusMessage* raw = dbus_connection_pop_message(conn)) {
+        MessagePtr msg(raw);
+        if (dbus_message_is_signal(msg.get(), kRequestIface, "Response") &&
+            m_requestPath == dbus_message_get_path(msg.get())) {
+          return msg;
+        }
+      }
+
+      pollfd fds[2] = {
+        { dbusFd, POLLIN, 0 },
+        { -1,     POLLIN, 0 }
+      };
+      int nfds = 1;
+#if LAF_DLGS_WAYLAND
+      // Keep handling the events of our Wayland connection while the
+      // dialog is open: the compositor pings us (and could tell the
+      // user the app isn't responding), and the window can be
+      // resized/repainted.
+      if (m_wlDisplay) {
+        while (wl_display_prepare_read(m_wlDisplay) != 0)
+          wl_display_dispatch_pending(m_wlDisplay);
+        wl_display_flush(m_wlDisplay);
+        fds[1].fd = wl_display_get_fd(m_wlDisplay);
+        nfds = 2;
+      }
+#endif
+      const int ret = poll(fds, nfds, 100);
+#if LAF_DLGS_WAYLAND
+      if (m_wlDisplay) {
+        if (ret > 0 && (fds[1].revents & POLLIN))
+          wl_display_read_events(m_wlDisplay);
+        else
+          wl_display_cancel_read(m_wlDisplay);
+        wl_display_dispatch_pending(m_wlDisplay);
+        wl_display_flush(m_wlDisplay);
+      }
+#else
+      (void)ret;
+#endif
+    }
+    LOG(ERROR, "DLGS: Lost connection with the session bus\n");
+    return nullptr;
+  }
+
+  ConnectionPtr m_conn;
+#if LAF_DLGS_WAYLAND
+  std::unique_ptr<ExportedWindow> m_exported;
+  wl_display* m_wlDisplay = nullptr;
+#endif
+  std::string m_parent;
+  std::string m_token;
+  std::string m_requestPath;
+};
 
 // ---------------------------------------------------------------------
 
@@ -323,134 +472,61 @@ public:
 
   Result show(void* windowNative) override
   {
-    DBusError err;
-    dbus_error_init(&err);
-
-    // Private connection: we read messages from it in a loop and must
-    // not steal them from other users of the shared connection.
-    ConnectionPtr conn(dbus_bus_get_private(DBUS_BUS_SESSION, &err));
-    if (!conn) {
-      LOG(ERROR, "DLGS: Cannot connect to the session bus: %s\n", err.message);
-      dbus_error_free(&err);
+    PortalRequest request(windowNative);
+    if (!request.ok())
       return Result::Error;
-    }
-    dbus_connection_set_exit_on_disconnect(conn.get(), FALSE);
-
-    std::string parent;
-#if LAF_DLGS_WAYLAND
-    ExportedWindow exported(static_cast<wl_surface*>(windowNative));
-    parent = exported.parentWindow();
-#endif
-
-    // Subscribe to the Response signal before calling the method (the
-    // request path is predictable from our unique name and a token).
-    const std::string token = random_token();
-    std::string sender = dbus_bus_get_unique_name(conn.get());
-    if (!sender.empty() && sender[0] == ':')
-      sender.erase(0, 1);
-    std::replace(sender.begin(), sender.end(), '.', '_');
-    std::string requestPath = std::string(kPortalPath) + "/request/" + sender + "/" + token;
-    addMatch(conn.get(), requestPath);
 
     const bool save = (m_type == Type::SaveFile);
-    MessagePtr msg(dbus_message_new_method_call(kPortalService,
-                                                kPortalPath,
-                                                kFileChooserIface,
-                                                save ? "SaveFile" : "OpenFile"));
-    {
-      DBusMessageIter args;
-      dbus_message_iter_init_append(msg.get(), &args);
-      const char* parentStr = parent.c_str();
-      const char* titleStr = m_title.c_str();
-      dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &parentStr);
-      dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &titleStr);
+    MessagePtr response =
+      request.call(kFileChooserIface, save ? "SaveFile" : "OpenFile", [&](DBusMessageIter* args) {
+        const char* parentStr = request.parentWindow().c_str();
+        const char* titleStr = m_title.c_str();
+        dbus_message_iter_append_basic(args, DBUS_TYPE_STRING, &parentStr);
+        dbus_message_iter_append_basic(args, DBUS_TYPE_STRING, &titleStr);
 
-      Options options(&args);
-      options.addString("handle_token", token);
-      options.addBool("modal", true);
-      if (m_type == Type::OpenFiles)
-        options.addBool("multiple", true);
-      if (m_type == Type::OpenFolder)
-        options.addBool("directory", true);
-      if (!m_initialDir.empty())
-        options.addByteString("current_folder", m_initialDir);
-      if (save && !m_initialName.empty())
-        options.addString("current_name", m_initialName);
+        Options options(args);
+        options.addString("handle_token", request.token());
+        options.addBool("modal", true);
+        if (m_type == Type::OpenFiles)
+          options.addBool("multiple", true);
+        if (m_type == Type::OpenFolder)
+          options.addBool("directory", true);
+        if (!m_initialDir.empty())
+          options.addByteString("current_folder", m_initialDir);
+        if (save && !m_initialName.empty())
+          options.addString("current_name", m_initialName);
 
-      if (m_type != Type::OpenFolder && !m_filters.empty()) {
-        std::vector<Options::Filter> filters;
-        Options::Filter all{ "All formats", {} };
-        for (const auto& kv : m_filters)
-          all.globs.push_back(case_insensitive_glob(kv.first));
-        if (!save && m_filters.size() > 1)
-          filters.push_back(all);
+        if (m_type != Type::OpenFolder && !m_filters.empty()) {
+          std::vector<Options::Filter> filters;
+          Options::Filter all{ "All formats", {} };
+          for (const auto& kv : m_filters)
+            all.globs.push_back(case_insensitive_glob(kv.first));
+          if (!save && m_filters.size() > 1)
+            filters.push_back(all);
 
-        Options::Filter current;
-        for (const auto& kv : m_filters) {
-          Options::Filter f{ kv.second, { case_insensitive_glob(kv.first) } };
-          if (kv.first == m_defExtension)
-            current = f;
-          filters.push_back(f);
+          Options::Filter current;
+          for (const auto& kv : m_filters) {
+            Options::Filter f{ kv.second, { case_insensitive_glob(kv.first) } };
+            if (kv.first == m_defExtension)
+              current = f;
+            filters.push_back(f);
+          }
+          options.addFilters(filters);
+
+          if (save && !current.name.empty())
+            options.addCurrentFilter(current);
+          else if (!save && m_filters.size() > 1)
+            options.addCurrentFilter(all);
         }
-        options.addFilters(filters);
+        options.close();
+      });
 
-        if (save && !current.name.empty())
-          options.addCurrentFilter(current);
-        else if (!save && m_filters.size() > 1)
-          options.addCurrentFilter(all);
-      }
-      options.close();
-    }
-
-    MessagePtr reply(
-      dbus_connection_send_with_reply_and_block(conn.get(), msg.get(), 5000, &err));
-    if (!reply) {
-      LOG(ERROR, "DLGS: FileChooser portal not available: %s\n", err.message);
-      dbus_error_free(&err);
+    if (!response)
       return Result::Error;
-    }
-
-    // Old portals don't use the predictable path
-    const char* handle = nullptr;
-    if (dbus_message_get_args(reply.get(),
-                              &err,
-                              DBUS_TYPE_OBJECT_PATH,
-                              &handle,
-                              DBUS_TYPE_INVALID) &&
-        handle && requestPath != handle) {
-      requestPath = handle;
-      addMatch(conn.get(), requestPath);
-    }
-    dbus_error_free(&err);
-
-    return waitResponse(conn.get(), requestPath);
+    return parseResponse(response.get());
   }
 
 private:
-  static void addMatch(DBusConnection* conn, const std::string& path)
-  {
-    const std::string rule = "type='signal',interface='" + std::string(kRequestIface) +
-                             "',member='Response',path='" + path + "'";
-    dbus_bus_add_match(conn, rule.c_str(), nullptr);
-  }
-
-  Result waitResponse(DBusConnection* conn, const std::string& requestPath)
-  {
-    // TODO The UI of our window isn't updated while we wait here
-    //      (the same happens with the X11 zenity/kdialog dialog).
-    while (dbus_connection_read_write(conn, 100)) {
-      while (DBusMessage* raw = dbus_connection_pop_message(conn)) {
-        MessagePtr msg(raw);
-        if (dbus_message_is_signal(msg.get(), kRequestIface, "Response") &&
-            requestPath == dbus_message_get_path(msg.get())) {
-          return parseResponse(msg.get());
-        }
-      }
-    }
-    LOG(ERROR, "DLGS: Lost connection with the session bus\n");
-    return Result::Error;
-  }
-
   Result parseResponse(DBusMessage* msg)
   {
     DBusMessageIter args;
@@ -508,6 +584,65 @@ private:
 };
 
 } // anonymous namespace
+
+bool pick_color_from_screen(void* windowNative, uint8_t& r, uint8_t& g, uint8_t& b)
+{
+  PortalRequest request(windowNative);
+  if (!request.ok())
+    return false;
+
+  MessagePtr response =
+    request.call("org.freedesktop.portal.Screenshot", "PickColor", [&](DBusMessageIter* args) {
+      const char* parentStr = request.parentWindow().c_str();
+      dbus_message_iter_append_basic(args, DBUS_TYPE_STRING, &parentStr);
+      Options options(args);
+      options.addString("handle_token", request.token());
+      options.close();
+    });
+  if (!response)
+    return false;
+
+  // Response(u response, a{sv} results) with results["color"] = (ddd)
+  DBusMessageIter it;
+  if (!dbus_message_iter_init(response.get(), &it) ||
+      dbus_message_iter_get_arg_type(&it) != DBUS_TYPE_UINT32)
+    return false;
+  dbus_uint32_t code = 2;
+  dbus_message_iter_get_basic(&it, &code);
+  if (code != 0 || !dbus_message_iter_next(&it) ||
+      dbus_message_iter_get_arg_type(&it) != DBUS_TYPE_ARRAY)
+    return false;
+
+  DBusMessageIter dict;
+  dbus_message_iter_recurse(&it, &dict);
+  while (dbus_message_iter_get_arg_type(&dict) == DBUS_TYPE_DICT_ENTRY) {
+    DBusMessageIter entry, variant;
+    dbus_message_iter_recurse(&dict, &entry);
+    const char* key = nullptr;
+    dbus_message_iter_get_basic(&entry, &key);
+    dbus_message_iter_next(&entry);
+    dbus_message_iter_recurse(&entry, &variant);
+    if (key && std::strcmp(key, "color") == 0 &&
+        dbus_message_iter_get_arg_type(&variant) == DBUS_TYPE_STRUCT) {
+      DBusMessageIter rgb;
+      dbus_message_iter_recurse(&variant, &rgb);
+      double c[3] = { 0.0, 0.0, 0.0 };
+      for (double& v : c) {
+        if (dbus_message_iter_get_arg_type(&rgb) != DBUS_TYPE_DOUBLE)
+          return false;
+        dbus_message_iter_get_basic(&rgb, &v);
+        dbus_message_iter_next(&rgb);
+      }
+      auto to8 = [](double v) { return uint8_t(std::clamp(v, 0.0, 1.0) * 255.0 + 0.5); };
+      r = to8(c[0]);
+      g = to8(c[1]);
+      b = to8(c[2]);
+      return true;
+    }
+    dbus_message_iter_next(&dict);
+  }
+  return false;
+}
 
 FileDialogRef FileDialog::makePortal(const Spec& spec)
 {
