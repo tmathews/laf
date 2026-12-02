@@ -69,6 +69,11 @@ if(LAF_WITH_CLIP)
   if(PNG_LIBRARY)
     set(CLIP_X11_PNG_LIBRARY "${PNG_LIBRARY}")
   endif()
+  # On Wayland the clipboard is implemented by laf-os (it needs our
+  # connection and input serials), clip only converts formats.
+  if(UNIX AND NOT APPLE AND LAF_LINUX_BACKEND STREQUAL "wayland")
+    set(CLIP_EXTERNAL ON CACHE BOOL "" FORCE)
+  endif()
   add_subdirectory(clip)
 endif()
 

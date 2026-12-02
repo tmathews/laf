@@ -14,6 +14,7 @@
 #include "base/log.h"
 #include "os/event_queue.h"
 #include "os/wayland/cursor.h"
+#include "os/wayland/data_device.h"
 #include "os/wayland/keys.h"
 #include "os/wayland/window.h"
 
@@ -324,6 +325,14 @@ Wayland::~Wayland()
   if (m_repeatFd >= 0)
     close(m_repeatFd);
 
+#if CLIP_EXTERNAL
+  if (clip::external::get_transport() == m_dataDevice.get())
+    clip::external::set_transport(nullptr);
+#endif
+  m_dataDevice.reset();
+  if (m_dataDeviceManager)
+    wl_data_device_manager_destroy(m_dataDeviceManager);
+
   releasePointer();
   releaseKeyboard();
 
@@ -402,6 +411,14 @@ bool Wayland::init()
 
   m_cursorSurface = wl_compositor_create_surface(m_compositor);
 
+  // Clipboard and drag & drop
+  if (m_dataDeviceManager && m_seat) {
+    m_dataDevice = std::make_unique<DataDeviceWayland>(this, m_dataDeviceManager, m_seat);
+#if CLIP_EXTERNAL
+    clip::external::set_transport(m_dataDevice.get());
+#endif
+  }
+
   for (const auto& out : m_outputs) {
     LOG(VERBOSE,
         "WL: Output %s %dx%d scale=%d factor=%.3f\n",
@@ -436,6 +453,10 @@ void Wayland::onGlobal(wl_registry* registry,
 
   if (std::strcmp(iface, wl_compositor_interface.name) == 0) {
     m_compositor = static_cast<wl_compositor*>(bind(&wl_compositor_interface, kCompositorVersion));
+  }
+  else if (std::strcmp(iface, wl_data_device_manager_interface.name) == 0) {
+    m_dataDeviceManager = static_cast<wl_data_device_manager*>(
+      bind(&wl_data_device_manager_interface, 3));
   }
   else if (std::strcmp(iface, wl_shm_interface.name) == 0) {
     m_shm = static_cast<wl_shm*>(bind(&wl_shm_interface, 1));
@@ -909,6 +930,10 @@ void Wayland::onKeyboardEnter(const uint32_t serial,
   m_keyboardFocus = windowFromSurface(surface);
   if (!m_keyboardFocus)
     return;
+
+  // The enter serial can be used to set the clipboard content before
+  // any key is pressed.
+  m_lastInputSerial = serial;
 
   // Keys already pressed when the window gets the focus.
   m_pressedScancodes.clear();

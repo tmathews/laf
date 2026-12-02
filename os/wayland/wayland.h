@@ -21,6 +21,7 @@
 
 struct wl_buffer;
 struct wl_compositor;
+struct wl_data_device_manager;
 struct wl_cursor_theme;
 struct wl_display;
 struct wl_keyboard;
@@ -45,6 +46,7 @@ struct wp_viewporter;
 namespace os {
 
 class CursorWayland;
+class DataDeviceWayland;
 class WindowWayland;
 
 // A wl_output as advertised by the compositor.
@@ -91,6 +93,7 @@ public:
   wl_shm* shm() const { return m_shm; }
   xdg_wm_base* wmBase() const { return m_wmBase; }
   wl_seat* seat() const { return m_seat; }
+  wl_data_device_manager* dataDeviceManager() const { return m_dataDeviceManager; }
   zxdg_decoration_manager_v1* decorationManager() const { return m_decorationManager; }
   wp_viewporter* viewporter() const { return m_viewporter; }
   wp_fractional_scale_manager_v1* fractionalScaleManager() const
@@ -179,6 +182,8 @@ private:
   wl_seat* m_seat = nullptr;
   uint32_t m_seatVersion = 0;
   zxdg_decoration_manager_v1* m_decorationManager = nullptr;
+  wl_data_device_manager* m_dataDeviceManager = nullptr;
+  std::unique_ptr<DataDeviceWayland> m_dataDevice;
   wp_cursor_shape_manager_v1* m_cursorShapeManager = nullptr;
   wp_viewporter* m_viewporter = nullptr;
   zxdg_output_manager_v1* m_xdgOutputManager = nullptr;
