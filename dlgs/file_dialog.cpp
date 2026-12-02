@@ -42,6 +42,8 @@ FileDialogRef FileDialog::make(const Spec& spec)
   return FileDialog::makeWin(spec);
 #elif LAF_MACOS
   return FileDialog::makeOSX(spec);
+#elif LAF_LINUX && LAF_DLGS_PORTAL
+  return FileDialog::makePortal(spec);
 #elif LAF_LINUX
   return FileDialog::makeX11(spec);
 #else
