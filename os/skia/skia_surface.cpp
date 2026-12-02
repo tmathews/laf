@@ -33,7 +33,9 @@
   #include "include/gpu/GrBackendSurface.h"
   #include "include/gpu/GrDirectContext.h"
   #include "include/gpu/ganesh/SkImageGanesh.h"
-  #include "include/gpu/ganesh/gl/GrGLBackendSurface.h"
+  #if LAF_SKIA_GL
+    #include "include/gpu/ganesh/gl/GrGLBackendSurface.h"
+  #endif
   #include "src/image/SkSurface_Raster.h"
 #endif
 

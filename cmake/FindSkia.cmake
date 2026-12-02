@@ -181,10 +181,27 @@ find_library(HARFBUZZ_LIBRARY harfbuzz PATH "${SKIA_LIBRARY_DIR}" NO_DEFAULT_PAT
 set(HARFBUZZ_LIBRARIES ${HARFBUZZ_LIBRARY})
 set(HARFBUZZ_INCLUDE_DIRS "${SKIA_DIR}/third_party/externals/harfbuzz/src")
 
-set(SKIA_LIBRARIES
-  ${SKIA_LIBRARY}
-  ${SKIA_OPENGL_LIBRARY}
-  CACHE INTERNAL "Skia libraries")
+# GPU backends compiled in Skia (from its args.gn, the defaults are GL
+# on and Vulkan off as in the official prebuilt packages)
+set(SKIA_USE_GL ON)
+set(SKIA_USE_VULKAN OFF)
+if(EXISTS "${SKIA_LIBRARY_DIR}/args.gn")
+  file(READ "${SKIA_LIBRARY_DIR}/args.gn" _skia_args)
+  if(_skia_args MATCHES "skia_use_gl *= *false")
+    set(SKIA_USE_GL OFF)
+  endif()
+  if(_skia_args MATCHES "skia_use_vulkan *= *true")
+    set(SKIA_USE_VULKAN ON)
+  endif()
+endif()
+set(SKIA_USE_GL ${SKIA_USE_GL} CACHE INTERNAL "Skia was compiled with OpenGL")
+set(SKIA_USE_VULKAN ${SKIA_USE_VULKAN} CACHE INTERNAL "Skia was compiled with Vulkan")
+
+if(SKIA_USE_GL)
+  set(SKIA_LIBRARIES ${SKIA_LIBRARY} ${SKIA_OPENGL_LIBRARY} CACHE INTERNAL "Skia libraries")
+else()
+  set(SKIA_LIBRARIES ${SKIA_LIBRARY} CACHE INTERNAL "Skia libraries")
+endif()
 
 add_library(skia INTERFACE)
 target_include_directories(skia INTERFACE
@@ -200,8 +217,15 @@ target_compile_definitions(skia INTERFACE
   SK_SCALAR_TO_FLOAT_EXCLUDED
   SK_ALLOW_STATIC_GLOBAL_INITIALIZERS=1
   SK_SUPPORT_GPU=1
-  SK_ENABLE_SKSL=1
-  SK_GL=1)
+  SK_ENABLE_SKSL=1)
+# SkTypes.h undefines SK_GL/SK_VULKAN when SK_GANESH isn't defined,
+# so laf uses its own macros to know which GPU backends are available.
+if(SKIA_USE_GL)
+  target_compile_definitions(skia INTERFACE SK_GL=1 LAF_SKIA_GL=1)
+endif()
+if(SKIA_USE_VULKAN)
+  target_compile_definitions(skia INTERFACE SK_VULKAN=1 LAF_SKIA_VULKAN=1)
+endif()
 
 # Freetype is used by skia, and it needs zlib and libpng
 target_link_libraries(skia INTERFACE

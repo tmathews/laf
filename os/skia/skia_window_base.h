@@ -18,7 +18,7 @@
 
 #include "include/core/SkCanvas.h"
 
-#if SK_SUPPORT_GPU
+#if SK_SUPPORT_GPU && LAF_SKIA_GL
   #if LAF_WINDOWS
     #include <windows.h>
 
@@ -46,7 +46,7 @@ public:
 
   ~SkiaWindowBase()
   {
-#if SK_SUPPORT_GPU
+#if SK_SUPPORT_GPU && LAF_SKIA_GL
     detachGpuContext();
 #endif
   }
@@ -86,7 +86,7 @@ public:
     m_backend = Backend::NONE;
     m_surface.reset();
 
-#if SK_SUPPORT_GPU
+#if SK_SUPPORT_GPU && LAF_SKIA_GL
     // Detach and re-create OpenGL context
     detachGpuContext();
 
@@ -106,7 +106,7 @@ public:
         }
       }
     }
-#endif // SK_SUPPORT_GPU
+#endif // SK_SUPPORT_GPU && LAF_SKIA_GL
 
     // Raster surface
     if (!m_surface) {
@@ -151,7 +151,7 @@ public:
 
   void swapBuffers() override
   {
-#if SK_SUPPORT_GPU
+#if SK_SUPPORT_GPU && LAF_SKIA_GL
     if (m_backend == Backend::NONE || !m_gl.backbufferSurface() || !m_glCtx ||
         !m_glCtx->isValid()) {
       return;
@@ -176,12 +176,12 @@ public:
 
     m_gl.grCtx()->flushAndSubmit();
     m_glCtx->swapBuffers();
-#endif // SK_SUPPORT_GPU
+#endif // SK_SUPPORT_GPU && LAF_SKIA_GL
   }
 
   bool gpuAcceleration() const override
   {
-#if SK_SUPPORT_GPU
+#if SK_SUPPORT_GPU && LAF_SKIA_GL
     return (m_backend == Backend::GL);
 #else
     return false;
@@ -197,7 +197,14 @@ public:
   }
 
 #if SK_SUPPORT_GPU
-  GrDirectContext* sk_grCtx() const override { return m_gl.grCtx(); }
+  GrDirectContext* sk_grCtx() const override
+  {
+  #if LAF_SKIA_GL
+    return m_gl.grCtx();
+  #else
+    return nullptr;
+  #endif
+  }
 #endif
 
 protected:
@@ -228,20 +235,20 @@ protected:
 
   enum class Backend {
     NONE,
-#if SK_SUPPORT_GPU
+#if SK_SUPPORT_GPU && LAF_SKIA_GL
     GL,
 #endif
   };
 
   Backend backend() const { return m_backend; }
 
-#if SK_SUPPORT_GPU
+#if SK_SUPPORT_GPU && LAF_SKIA_GL
   std::unique_ptr<GLContext> m_glCtx;
   SkiaGL m_gl;
 #endif
 
 private:
-#if SK_SUPPORT_GPU
+#if SK_SUPPORT_GPU && LAF_SKIA_GL
   void detachGpuContext()
   {
     m_gl.detachGL();
