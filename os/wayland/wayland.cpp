@@ -945,6 +945,14 @@ void Wayland::onPointerEnter(const uint32_t serial,
   ev.setPosition(m_pointerFocus->surfaceToLaf(x, y));
   ev.setPointerType(PointerType::Mouse);
   m_pointerFocus->queueMouseEvent(ev);
+
+  // The compositor doesn't send a motion event when the pointer
+  // enters at the position where it already was (e.g. a dialog under
+  // it closed). Apps update the widget under the mouse on MouseMove
+  // only, so without this the next click would go to the widget that
+  // was under the mouse before (even in another window).
+  ev.setType(Event::MouseMove);
+  m_pointerFocus->queueMouseEvent(ev);
 }
 
 void Wayland::onPointerLeave(const uint32_t serial, wl_surface* surface)
