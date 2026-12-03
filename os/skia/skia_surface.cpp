@@ -877,9 +877,11 @@ bool SkiaSurface::uploadBitmapAsTexture() const
 
   // Let Skia own the texture (budgeted in its resource cache, freed
   // with the image). GetBackendTextureFromImage() + BorrowTextureFrom()
-  // flushed the context on each upload and leaked the texture (its
-  // release proc was never called), which made the first frames very
-  // slow (thousands of uploads) and leaked GPU memory.
+  // uploaded, flushed, and copied the texture to steal it from Skia:
+  // on Vulkan stealing always fails, so nothing was cached and every
+  // draw uploaded again (thousands of uploads in the first frames); on
+  // GL the stolen texture was never deleted (its release proc is a
+  // no-op, the owner must delete it).
   m_image = SkImages::TextureFromImage(win->sk_grCtx(),
                                        m_bitmap.asImage(),
                                        skgpu::Mipmapped::kNo,
