@@ -14,6 +14,7 @@
 #include "base/log.h"
 #include "base/split_string.h"
 #include "base/trim_string.h"
+#include "os/dnd.h"
 #include "os/event.h"
 #include "os/wayland/wayland.h"
 #include "os/wayland/window.h"
@@ -32,6 +33,18 @@ namespace os {
 namespace {
 
 const char* const kUriListMimeType = "text/uri-list";
+// Images dragged from web browsers (e.g. Firefox) or image viewers,
+// in order of preference.
+struct ImageMimeType {
+  const char* mime;
+  SurfaceRef (*decode)(const uint8_t* buf, uint32_t len);
+};
+const ImageMimeType kImageMimeTypes[] = {
+  { "image/png",  decode_png },
+  { "image/jpeg", decode_jpg },
+  { "image/gif",  decode_gif },
+  { "image/bmp",  decode_bmp },
+};
 
 // Max time without receiving data from the other client
 constexpr int kReadTimeoutMsecs = 2000;
@@ -188,19 +201,30 @@ base::paths parse_uri_list(const std::vector<char>& data)
 
 class DragDataProviderWayland : public DragDataProvider {
 public:
-  DragDataProviderWayland(const base::paths& paths) : m_paths(paths) {}
+  DragDataProviderWayland(const base::paths& paths, const SurfaceRef& image)
+    : m_paths(paths)
+    , m_image(image)
+  {
+  }
   base::paths getPaths() override { return m_paths; }
 #if CLIP_ENABLE_IMAGE
-  SurfaceRef getImage() override { return {}; } // TODO
+  SurfaceRef getImage() override { return m_image; }
 #endif
   std::string getUrl() override { return {}; }
   bool contains(DragDataItemType type) override
   {
-    return (type == DragDataItemType::Paths && !m_paths.empty());
+    switch (type) {
+      case DragDataItemType::Paths: return !m_paths.empty();
+#if CLIP_ENABLE_IMAGE
+      case DragDataItemType::Image: return m_image != nullptr;
+#endif
+      default:                      return false;
+    }
   }
 
 private:
   base::paths m_paths;
+  SurfaceRef m_image;
 };
 
 uint32_t to_wl_action(const DropOperation op)
@@ -457,10 +481,24 @@ void DataDeviceWayland::onMotion(const int32_t x, const int32_t y)
 void DataDeviceWayland::updateDragStatus()
 {
   auto it = m_offers.find(m_dndOffer);
-  const bool hasFiles = (it != m_offers.end() && it->second.hasMimeType(kUriListMimeType));
-  const bool accept = (hasFiles && m_dndResult != DropOperation::None);
+  const char* mime = nullptr;
+  if (it != m_offers.end()) {
+    if (it->second.hasMimeType(kUriListMimeType))
+      mime = kUriListMimeType;
+#if CLIP_ENABLE_IMAGE
+    else {
+      for (const auto& image : kImageMimeTypes) {
+        if (it->second.hasMimeType(image.mime)) {
+          mime = image.mime;
+          break;
+        }
+      }
+    }
+#endif
+  }
+  const bool accept = (mime && m_dndResult != DropOperation::None);
 
-  wl_data_offer_accept(m_dndOffer, m_dndSerial, accept ? kUriListMimeType : nullptr);
+  wl_data_offer_accept(m_dndOffer, m_dndSerial, accept ? mime : nullptr);
 
   if (m_managerVersion >= 3) {
     const uint32_t action = (accept ? to_wl_action(m_dndResult) :
@@ -489,6 +527,13 @@ void DataDeviceWayland::onDrop()
     return;
 
   auto it = m_offers.find(offer);
+  if (it != m_offers.end()) {
+    std::string types;
+    for (const auto& mime : it->second.mimeTypes)
+      types += (types.empty() ? "" : ", ") + mime;
+    LOG(VERBOSE, "WL: Drop offered as: %s\n", types.c_str());
+  }
+
   base::paths files;
   if (it != m_offers.end() && it->second.hasMimeType(kUriListMimeType)) {
     std::vector<char> data;
@@ -496,17 +541,33 @@ void DataDeviceWayland::onDrop()
       files = parse_uri_list(data);
   }
 
+  // Without local files (e.g. an image dragged from a web browser
+  // offers its http URL in text/uri-list), use the image itself.
+  SurfaceRef image;
+#if CLIP_ENABLE_IMAGE
+  if (files.empty() && it != m_offers.end()) {
+    for (const auto& type : kImageMimeTypes) {
+      std::vector<char> data;
+      if (it->second.hasMimeType(type.mime) && receive(offer, type.mime, data) && !data.empty()) {
+        image = type.decode(reinterpret_cast<const uint8_t*>(data.data()), uint32_t(data.size()));
+        if (image)
+          break;
+      }
+    }
+  }
+#endif
+
   bool accepted = false;
-  if (!files.empty()) {
+  if (!files.empty() || image) {
     DragEvent ev(window,
                  supportedOperations(),
                  m_dndPosition,
-                 std::make_unique<DragDataProviderWayland>(files));
+                 std::make_unique<DragDataProviderWayland>(files, image));
     window->notifyDrop(ev);
     accepted = ev.acceptDrop();
 
     // DropFiles event for backward compatibility (same as X11)
-    if (!accepted && !window->hasDragTarget()) {
+    if (!accepted && !files.empty() && !window->hasDragTarget()) {
       Event dropEv;
       dropEv.setType(Event::DropFiles);
       dropEv.setFiles(files);

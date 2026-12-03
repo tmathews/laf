@@ -119,6 +119,8 @@ public:
   void swapBitmap(SkBitmap& other);
 
   static SurfaceRef loadSurface(const char* filename);
+  // Decodes an encoded image (PNG, JPEG, BMP, etc.) from memory.
+  static SurfaceRef decodeSurface(const void* data, size_t size);
 
 private:
   void skDrawSurface(const Surface* src,

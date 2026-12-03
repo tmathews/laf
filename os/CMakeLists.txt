@@ -53,6 +53,7 @@ elseif(LAF_LINUX_BACKEND STREQUAL "wayland")
   list(APPEND LAF_OS_SOURCES
     wayland/cursor.cpp
     wayland/data_device.cpp
+    wayland/decode.cpp
     wayland/event_queue.cpp
     wayland/keys.cpp
     wayland/shm_buffer.cpp

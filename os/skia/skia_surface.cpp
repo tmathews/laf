@@ -748,15 +748,9 @@ void SkiaSurface::swapBitmap(SkBitmap& other)
   m_canvas = new SkCanvas(m_bitmap);
 }
 
-// static
-Ref<Surface> SkiaSurface::loadSurface(const char* filename)
+static SurfaceRef decode_stream(std::unique_ptr<SkStream> stream)
 {
-  FILE* f = base::open_file_raw(filename, "rb");
-  if (!f)
-    return nullptr;
-
-  std::unique_ptr<SkCodec> codec(
-    SkCodec::MakeFromStream(std::unique_ptr<SkFILEStream>(new SkFILEStream(f))));
+  std::unique_ptr<SkCodec> codec(SkCodec::MakeFromStream(std::move(stream)));
   if (!codec)
     return nullptr;
 
@@ -773,6 +767,21 @@ Ref<Surface> SkiaSurface::loadSurface(const char* filename)
   auto sur = make_ref<SkiaSurface>();
   sur->swapBitmap(bm);
   return sur;
+}
+
+// static
+SurfaceRef SkiaSurface::loadSurface(const char* filename)
+{
+  FILE* f = base::open_file_raw(filename, "rb");
+  if (!f)
+    return nullptr;
+  return decode_stream(std::make_unique<SkFILEStream>(f));
+}
+
+// static
+SurfaceRef SkiaSurface::decodeSurface(const void* data, const size_t size)
+{
+  return decode_stream(std::make_unique<SkMemoryStream>(data, size, true));
 }
 
 void SkiaSurface::skDrawSurface(const Surface* src,
