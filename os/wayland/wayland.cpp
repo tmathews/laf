@@ -480,6 +480,8 @@ Wayland::~Wayland()
   releasePointer();
   releaseKeyboard();
 
+  if (m_cursorViewport)
+    wp_viewport_destroy(m_cursorViewport);
   if (m_cursorSurface)
     wl_surface_destroy(m_cursorSurface);
   if (m_cursorTheme)
@@ -586,6 +588,8 @@ bool Wayland::init()
   }
 
   m_cursorSurface = wl_compositor_create_surface(m_compositor);
+  if (m_viewporter)
+    m_cursorViewport = wp_viewporter_get_viewport(m_viewporter, m_cursorSurface);
 
   // Input methods
   if (m_textInputManager && m_seat)
@@ -1242,6 +1246,7 @@ void Wayland::updateCursor(WindowWayland* window)
     target.pointer = m_pointer;
     target.shapeDevice = m_cursorShapeDevice;
     target.surface = m_cursorSurface;
+    target.viewport = m_cursorViewport;
     target.serial = m_pointerEnterSerial;
     applyCursor(window, target);
   }
@@ -1255,7 +1260,7 @@ void Wayland::applyCursor(WindowWayland* window, const CursorTarget& target)
   const int scale = window->cursorScale();
 
   if (window->hasCustomCursor()) {
-    setCustomCursor(target, static_cast<CursorWayland*>(window->customCursor().get()), scale);
+    setCustomCursor(target, static_cast<CursorWayland*>(window->customCursor().get()), window);
     return;
   }
 
@@ -1321,6 +1326,8 @@ bool Wayland::setThemeCursor(const CursorTarget& target, const NativeCursor curs
                    target.surface,
                    int32_t(image->hotspot_x) / scale,
                    int32_t(image->hotspot_y) / scale);
+  if (target.viewport)
+    wp_viewport_set_destination(target.viewport, -1, -1);
   wl_surface_set_buffer_scale(target.surface, scale);
   wl_surface_attach(target.surface, buffer, 0, 0);
   wl_surface_damage_buffer(target.surface, 0, 0, int32_t(image->width), int32_t(image->height));
@@ -1328,19 +1335,43 @@ bool Wayland::setThemeCursor(const CursorTarget& target, const NativeCursor curs
   return true;
 }
 
-void Wayland::setCustomCursor(const CursorTarget& target, CursorWayland* cursor, const int scale)
+void Wayland::setCustomCursor(const CursorTarget& target,
+                              CursorWayland* cursor,
+                              const WindowWayland* window)
 {
   ShmBuffer& buf = cursor->buffer();
   if (!buf.buffer() || !target.surface)
     return;
 
+  // With a fractional scale, show the image 1:1 on the output with a
+  // viewport (like the window contents). A buffer scale would make
+  // the compositor resample it (e.g. from 2x to 1.25x: blurry).
+  CursorWayland::Scaled scaled;
+  if (target.viewport && window->isFractional() && window->scale120() % 120 != 0 &&
+      cursor->scaled(m_shm, window->scale120(), scaled)) {
+    setTargetSurface(target, target.surface, scaled.logicalHotspot.x, scaled.logicalHotspot.y);
+    wl_surface_set_buffer_scale(target.surface, 1);
+    wp_viewport_set_destination(target.viewport, scaled.logicalSize.w, scaled.logicalSize.h);
+    wl_surface_attach(target.surface, scaled.buffer->buffer(), 0, 0);
+    wl_surface_damage_buffer(target.surface,
+                             0,
+                             0,
+                             scaled.buffer->size().w,
+                             scaled.buffer->size().h);
+    wl_surface_commit(target.surface);
+    return;
+  }
+
   // The buffer size must be a multiple of the buffer scale.
+  const int scale = window->cursorScale();
   const int bufferScale = (buf.size().w % scale == 0 && buf.size().h % scale == 0 ? scale : 1);
 
   setTargetSurface(target,
                    target.surface,
                    cursor->hotspot().x / bufferScale,
                    cursor->hotspot().y / bufferScale);
+  if (target.viewport)
+    wp_viewport_set_destination(target.viewport, -1, -1);
   wl_surface_set_buffer_scale(target.surface, bufferScale);
   wl_surface_attach(target.surface, buf.buffer(), 0, 0);
   wl_surface_damage_buffer(target.surface, 0, 0, buf.size().w, buf.size().h);

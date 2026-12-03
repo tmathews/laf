@@ -56,6 +56,7 @@ struct wp_cursor_shape_manager_v1;
 struct wp_cursor_shape_device_v1;
 struct wp_fractional_scale_manager_v1;
 struct wp_viewporter;
+struct wp_viewport;
 
 namespace os {
 
@@ -196,6 +197,7 @@ public:
     zwp_tablet_tool_v2* tool = nullptr;
     wp_cursor_shape_device_v1* shapeDevice = nullptr;
     wl_surface* surface = nullptr; // Surface for the cursor image
+    wp_viewport* viewport = nullptr; // Its viewport (if there is a viewporter)
     uint32_t serial = 0;
   };
   void applyCursor(WindowWayland* window, const CursorTarget& target);
@@ -252,7 +254,9 @@ private:
                         int32_t hotspotX,
                         int32_t hotspotY);
   bool setThemeCursor(const CursorTarget& target, NativeCursor cursor, int scale);
-  void setCustomCursor(const CursorTarget& target, CursorWayland* cursor, int scale);
+  void setCustomCursor(const CursorTarget& target,
+                       CursorWayland* cursor,
+                       const WindowWayland* window);
 
   wl_display* m_display = nullptr;
   wl_registry* m_registry = nullptr;
@@ -317,6 +321,7 @@ private:
   int m_value120Remainder[2] = { 0, 0 };
   double m_preciseRemainder[2] = { 0.0, 0.0 };
   wl_surface* m_cursorSurface = nullptr;
+  wp_viewport* m_cursorViewport = nullptr;
   wl_cursor_theme* m_cursorTheme = nullptr;
   int m_cursorThemeScale = 0;
 

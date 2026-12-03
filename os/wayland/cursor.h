@@ -9,8 +9,11 @@
 #pragma once
 
 #include "gfx/point.h"
+#include "gfx/size.h"
 #include "os/cursor.h"
 #include "os/wayland/shm_buffer.h"
+
+#include <cstdint>
 
 namespace os {
 
@@ -25,9 +28,24 @@ public:
   // A non-null handle (laf code uses nullptr for a hidden cursor).
   void* nativeHandle() override { return this; }
 
+  // For a fractional scale (in 120ths): the image padded with
+  // transparent pixels so its size and hotspot divided by the scale
+  // are whole surface pixels, then the compositor shows it 1:1 on
+  // the output (without resampling, which makes it blurry). Returns
+  // nullptr if that would need too much padding.
+  struct Scaled {
+    ShmBuffer* buffer;
+    gfx::Size logicalSize; // Viewport destination
+    gfx::Point logicalHotspot;
+  };
+  bool scaled(wl_shm* shm, uint32_t scale120, Scaled& out);
+
 private:
   ShmBuffer m_buffer;
   gfx::Point m_hotspot;
+  ShmBuffer m_padded;
+  uint32_t m_paddedScale120 = 0;
+  gfx::Point m_paddedHotspot;
 };
 
 } // namespace os

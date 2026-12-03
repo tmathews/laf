@@ -15,6 +15,7 @@
 
 #include "cursor-shape-v1-client-protocol.h"
 #include "tablet-v2-client-protocol.h"
+#include "viewporter-client-protocol.h"
 
 #include <linux/input-event-codes.h>
 #include <wayland-client.h>
@@ -173,6 +174,8 @@ void TabletWayland::destroyTool(zwp_tablet_tool_v2* tool, Tool& t)
 {
   if (t.shapeDevice)
     wp_cursor_shape_device_v1_destroy(t.shapeDevice);
+  if (t.cursorViewport)
+    wp_viewport_destroy(t.cursorViewport);
   if (t.cursorSurface)
     wl_surface_destroy(t.cursorSurface);
   zwp_tablet_tool_v2_destroy(tool);
@@ -202,6 +205,8 @@ void TabletWayland::onToolAdded(zwp_tablet_tool_v2* tool)
   }
   // Each tool needs its own surface for cursor images.
   t.cursorSurface = wl_compositor_create_surface(m_wl->compositor());
+  if (m_wl->viewporter())
+    t.cursorViewport = wp_viewporter_get_viewport(m_wl->viewporter(), t.cursorSurface);
 }
 
 void TabletWayland::onPadAdded(zwp_tablet_pad_v2* pad)
@@ -246,6 +251,7 @@ void TabletWayland::updateCursor(WindowWayland* window)
     target.tool = kv.first;
     target.shapeDevice = t.shapeDevice;
     target.surface = t.cursorSurface;
+    target.viewport = t.cursorViewport;
     target.serial = t.proximitySerial;
     m_wl->applyCursor(window, target);
   }
@@ -339,7 +345,7 @@ void TabletWayland::onFrame(zwp_tablet_tool_v2* tool)
     if (t.enter) {
       queueEvent(t, Event::MouseEnter, Event::NoneButton);
       m_wl->applyCursor(t.window,
-                        { nullptr, tool, t.shapeDevice, t.cursorSurface, t.proximitySerial });
+                        { nullptr, tool, t.shapeDevice, t.cursorSurface, t.cursorViewport, t.proximitySerial });
     }
 
     if (t.moved || t.enter)

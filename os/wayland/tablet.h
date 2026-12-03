@@ -18,6 +18,7 @@
 struct wl_seat;
 struct wl_surface;
 struct wp_cursor_shape_device_v1;
+struct wp_viewport;
 struct zwp_tablet_manager_v2;
 struct zwp_tablet_seat_v2;
 struct zwp_tablet_tool_v2;
@@ -67,6 +68,7 @@ private:
     PointerType pointerType = PointerType::Pen;
     wp_cursor_shape_device_v1* shapeDevice = nullptr;
     wl_surface* cursorSurface = nullptr;
+    wp_viewport* cursorViewport = nullptr;
     // State
     WindowWayland* window = nullptr; // Window under the tool
     uint32_t proximitySerial = 0;

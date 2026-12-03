@@ -149,12 +149,14 @@ protected:
 private:
   void createRole();
   void destroyRole();
-  bool isFractional() const { return m_viewport != nullptr; }
   bool wantsPopupRole() const;
   xdg_positioner* makePositioner(const gfx::Rect& screenRect) const;
   WindowWayland* rootToplevel();
 
 public:
+  bool isFractional() const { return m_viewport != nullptr; }
+  uint32_t scale120() const { return m_scale120; }
+
   // Origin of our top-level window in the virtual screen space (0,0
   // for the main window, far away for other top-levels).
   gfx::Point rootToplevelOrigin() const;
