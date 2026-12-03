@@ -9,7 +9,11 @@
 #endif
 
 #include "os/wayland/vulkan.h"
+#include "os/wayland/vulkan_cache.h"
 
+#include "include/gpu/GrContextOptions.h"
+
+#include "base/fs.h"
 #include "base/log.h"
 #include "os/skia/skia_surface.h"
 
@@ -168,11 +172,16 @@ VulkanDevice::~VulkanDevice()
     // destroyed before the device (it frees its memory on it).
     const int textures = SkiaSurface::releaseTextures(m_grCtx.get());
     LOG(INFO, "VK: Released %d cached textures with the GPU context\n", textures);
+    if (m_pipelineCache) {
+      m_grCtx->storeVkPipelineCacheData();
+      m_pipelineCache->save();
+    }
     if (!m_grCtx->unique()) {
       // Something else still uses the context: keep the device (leak
       // it) instead of crashing when the context is destroyed.
       LOG(ERROR, "VK: The GPU context is still in use, keeping its device\n");
       (void)m_grCtx.release();
+      (void)m_pipelineCache.release();
       return;
     }
     m_grCtx->releaseResourcesAndAbandonContext();
@@ -318,6 +327,17 @@ bool VulkanDevice::init(wl_display* display, const dev_t drmDevice, const bool s
         major(m_renderNode),
         minor(m_renderNode),
         selectDriver ? "only its driver loaded" : "all drivers loaded");
+
+    // The pipeline cache is only valid for the same GPU and driver
+    // (pipelineCacheUUID changes with driver updates).
+    const std::string dir = VulkanPipelineCache::directory();
+    if (!dir.empty()) {
+      char uuid[2 * VK_UUID_SIZE + 1];
+      for (int i = 0; i < VK_UUID_SIZE; ++i)
+        std::snprintf(uuid + 2 * i, 3, "%02x", props.pipelineCacheUUID[i]);
+      m_pipelineCache = std::make_unique<VulkanPipelineCache>(
+        base::join_path(dir, std::string(uuid) + ".cache"));
+    }
   }
 
   // Device
@@ -369,7 +389,9 @@ bool VulkanDevice::init(wl_display* display, const dev_t drmDevice, const bool s
   backend.fVkExtensions = m_extensions.get();
   backend.fDeviceFeatures = &m_features;
   backend.fGetProc = get_proc;
-  m_grCtx = GrDirectContexts::MakeVulkan(backend);
+  GrContextOptions options;
+  options.fPersistentCache = m_pipelineCache.get();
+  m_grCtx = GrDirectContexts::MakeVulkan(backend, options);
   if (!m_grCtx) {
     LOG(ERROR, "VK: Cannot create the Skia Vulkan context\n");
     return false;

@@ -30,6 +30,8 @@ class VulkanExtensions;
 
 namespace os {
 
+class VulkanPipelineCache;
+
 // A Vulkan device on one GPU and the Skia GrDirectContext created on
 // it. Each device has its own VkInstance that loads only the driver of
 // its GPU (VK_LOADER_DRIVERS_SELECT), so when a device is destroyed we
@@ -80,6 +82,8 @@ private:
   uint32_t m_apiVersion = VK_API_VERSION_1_1;
   std::unique_ptr<skgpu::VulkanExtensions> m_extensions;
   VkPhysicalDeviceFeatures m_features = {};
+  // Must outlive m_grCtx (Skia keeps a pointer to it)
+  std::unique_ptr<VulkanPipelineCache> m_pipelineCache;
   sk_sp<GrDirectContext> m_grCtx;
 };
 
