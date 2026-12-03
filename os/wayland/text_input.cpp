@@ -98,6 +98,13 @@ void TextInputWayland::apply()
                                          ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL);
       m_enabled = true;
     }
+    // Commit only changes: input methods answer each commit (e.g.
+    // sending the preedit again), and showing that preedit moves the
+    // caret, so committing every time is an endless loop (and the
+    // compositor disconnects us when its event buffer fills up).
+    else if (m_caretPos == m_sentCaretPos) {
+      return;
+    }
     const double f = m_focus->scaleFactor();
     zwp_text_input_v3_set_cursor_rectangle(m_textInput,
                                            int32_t(m_caretPos.x / f),
@@ -105,11 +112,12 @@ void TextInputWayland::apply()
                                            1,
                                            1);
     zwp_text_input_v3_commit(m_textInput);
+    m_sentCaretPos = m_caretPos;
   }
   else if (m_enabled) {
     // The field lost the focus: we cannot remove the preedit we
     // inserted (the next field would receive the backspaces).
-    m_shownPreeditLength = 0;
+    m_shownPreedit.clear();
     m_pendingPreedit.clear();
     zwp_text_input_v3_disable(m_textInput);
     zwp_text_input_v3_commit(m_textInput);
@@ -133,7 +141,7 @@ void TextInputWayland::onLeave(wl_surface* surface)
   m_enabled = false;
   m_pendingCommit.clear();
   m_pendingPreedit.clear();
-  m_shownPreeditLength = 0;
+  m_shownPreedit.clear();
 }
 
 void TextInputWayland::onCommitString(const char* text)
@@ -180,8 +188,14 @@ void TextInputWayland::onDone(uint32_t)
   if (!m_focus)
     return;
 
+  // Input methods send the same preedit again (e.g. when the cursor
+  // rectangle changes): replacing it would move the caret again.
+  const std::wstring chars = base::from_utf8(preedit);
+  if (commit.empty() && chars == m_shownPreedit)
+    return;
+
   // Remove the previous preedit
-  for (; m_shownPreeditLength > 0; --m_shownPreeditLength)
+  for (size_t i = 0; i < m_shownPreedit.size(); ++i)
     queueBackspace();
 
   // Each committed character is sent as a KeyDown event (as the
@@ -190,10 +204,9 @@ void TextInputWayland::onDone(uint32_t)
     queueChar(int(chr), false);
 
   // Show the new preedit
-  const std::wstring chars = base::from_utf8(preedit);
   for (size_t i = 0; i < chars.size(); ++i)
     queueChar(int(chars[i]), i + 1 == chars.size());
-  m_shownPreeditLength = int(chars.size());
+  m_shownPreedit = chars;
 }
 
 } // namespace os

@@ -61,9 +61,10 @@ private:
   bool m_wanted = false;             // A text field is active
   bool m_enabled = false;            // We sent enable()
   gfx::Point m_caretPos;
+  gfx::Point m_sentCaretPos; // Cursor rectangle of the last commit()
   std::string m_pendingCommit;
   std::string m_pendingPreedit;
-  int m_shownPreeditLength = 0; // Characters of preedit inserted in the field
+  std::wstring m_shownPreedit; // Preedit inserted in the field
 };
 
 } // namespace os
