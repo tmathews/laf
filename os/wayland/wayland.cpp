@@ -49,6 +49,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <sys/sysmacros.h>
@@ -1482,6 +1484,40 @@ void Wayland::onKeyboardLeave(const uint32_t serial, wl_surface* surface)
   // (e.g. a menu), so we check if the app lost the focus after
   // dispatching all the events (see afterDispatch()).
   m_checkAppFocus = true;
+}
+
+void Wayland::connectionLost()
+{
+  const int err = wl_display_get_error(m_display);
+  const wl_interface* iface = nullptr;
+  uint32_t id = 0;
+  const uint32_t code = (err == EPROTO ? wl_display_get_protocol_error(m_display, &iface, &id) : 0);
+  if (err == EPROTO) {
+    std::fprintf(stderr,
+                 "Lost connection with the Wayland compositor: protocol error %u on %s#%u\n",
+                 code,
+                 iface ? iface->name : "?",
+                 id);
+    LOG(ERROR,
+        "WL: Lost connection with the compositor: protocol error %u on %s#%u\n",
+        code,
+        iface ? iface->name : "?",
+        id);
+  }
+  else {
+    std::fprintf(stderr,
+                 "Lost connection with the Wayland compositor: %s\n",
+                 std::strerror(err ? err : errno));
+    LOG(ERROR,
+        "WL: Lost connection with the compositor: %s\n",
+        std::strerror(err ? err : errno));
+  }
+
+  // We cannot show anything or ask to save (the data recovery has
+  // the backups), and exit() would run static destructors that
+  // release GPU resources after their Vulkan device.
+  std::fflush(stderr);
+  std::_Exit(EXIT_FAILURE);
 }
 
 void Wayland::afterDispatch()

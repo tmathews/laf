@@ -71,17 +71,21 @@ void EventQueueWayland::readEvents(const int msecsTimeout)
   wl_display* display = (wl ? wl->display() : nullptr);
 
   if (display) {
+    if (wl_display_get_error(display))
+      wl->connectionLost();
+
     // Dispatch events that were already read (e.g. during a
     // roundtrip) before waiting for new ones.
-    while (wl_display_prepare_read(display) != 0)
-      wl_display_dispatch_pending(display);
+    while (wl_display_prepare_read(display) != 0) {
+      if (wl_display_dispatch_pending(display) < 0)
+        wl->connectionLost();
+    }
 
     // Send our requests. If the socket buffer is full we just try
     // again in the next iteration.
     if (wl_display_flush(display) < 0 && errno != EAGAIN) {
       wl_display_cancel_read(display);
-      LOG(ERROR, "WL: Lost connection with the compositor\n");
-      return;
+      wl->connectionLost();
     }
   }
 
@@ -115,15 +119,18 @@ void EventQueueWayland::readEvents(const int msecsTimeout)
   }
 
   if (display) {
-    if (ret > 0 && (fds[wlIndex].revents & POLLIN))
-      wl_display_read_events(display);
+    if (ret > 0 && (fds[wlIndex].revents & (POLLIN | POLLHUP | POLLERR))) {
+      if (wl_display_read_events(display) < 0)
+        wl->connectionLost();
+    }
     else
       wl_display_cancel_read(display);
 
     if (ret > 0 && repeatIndex >= 0 && (fds[repeatIndex].revents & POLLIN))
       wl->handleRepeatTimer();
 
-    wl_display_dispatch_pending(display);
+    if (wl_display_dispatch_pending(display) < 0)
+      wl->connectionLost();
     wl->afterDispatch();
     wl_display_flush(display);
   }

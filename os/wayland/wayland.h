@@ -152,6 +152,10 @@ public:
   // Called after dispatching a batch of events.
   void afterDispatch();
 
+  // The connection is broken (the compositor closed it, e.g. after a
+  // protocol error): logs why and ends the process.
+  [[noreturn]] void connectionLost();
+
   // timerfd used to generate key-repeat events.
   int repeatFd() const { return m_repeatFd; }
   void handleRepeatTimer();
