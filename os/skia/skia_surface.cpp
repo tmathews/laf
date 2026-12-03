@@ -40,7 +40,9 @@
 #endif
 
 #include <memory>
+#include <mutex>
 #include <stddef.h>
+#include <unordered_set>
 
 namespace os {
 
@@ -91,9 +93,21 @@ SkiaSurface::SkiaSurface(const sk_sp<SkSurface>& surface)
     m_canvas = m_surface->getCanvas();
 }
 
+#if SK_SUPPORT_GPU
+// Surfaces with a cached texture (m_image), for releaseTextures().
+static std::mutex g_texturedMutex;
+static std::unordered_set<const SkiaSurface*> g_textured;
+#endif
+
 SkiaSurface::~SkiaSurface()
 {
   ASSERT(m_lock == 0);
+#if SK_SUPPORT_GPU
+  {
+    std::lock_guard lock(g_texturedMutex);
+    g_textured.erase(this);
+  }
+#endif
   destroy();
 }
 
@@ -871,10 +885,33 @@ bool SkiaSurface::uploadBitmapAsTexture() const
                                        skgpu::Mipmapped::kNo,
                                        skgpu::Budgeted::kYes);
 
-  if (m_image)
+  if (m_image) {
     m_cachedGen = m_bitmap.getGenerationID();
+    std::lock_guard lock(g_texturedMutex);
+    g_textured.insert(this);
+  }
 
   return (m_image != nullptr);
+}
+
+// static
+int SkiaSurface::releaseTextures(GrDirectContext* ctx)
+{
+  int count = 0;
+  std::lock_guard lock(g_texturedMutex);
+  for (auto it = g_textured.begin(); it != g_textured.end();) {
+    const SkiaSurface* sur = *it;
+    if (!sur->m_image || sur->m_image->isValid(ctx)) {
+      if (sur->m_image)
+        ++count;
+      sur->m_image.reset();
+      sur->m_cachedGen = 0;
+      it = g_textured.erase(it);
+    }
+    else
+      ++it;
+  }
+  return count;
 }
 
 #endif // SK_SUPPORT_GPU

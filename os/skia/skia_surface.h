@@ -24,6 +24,8 @@
 
 #include <atomic>
 
+class GrDirectContext;
+
 namespace os {
 
 class SkiaSurface final : public Surface {
@@ -121,6 +123,13 @@ public:
   static SurfaceRef loadSurface(const char* filename);
   // Decodes an encoded image (PNG, JPEG, BMP, etc.) from memory.
   static SurfaceRef decodeSurface(const void* data, size_t size);
+
+#if SK_SUPPORT_GPU
+  // Releases the textures cached by all surfaces for the given
+  // context, e.g. before destroying it with its GPU device (each
+  // texture holds a reference to its context). Returns how many.
+  static int releaseTextures(GrDirectContext* ctx);
+#endif
 
 private:
   void skDrawSurface(const Surface* src,

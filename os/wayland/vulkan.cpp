@@ -11,6 +11,7 @@
 #include "os/wayland/vulkan.h"
 
 #include "base/log.h"
+#include "os/skia/skia_surface.h"
 
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColorSpace.h"
@@ -162,7 +163,19 @@ bool VulkanDevice::isDrmDevice(const dev_t dev) const
 VulkanDevice::~VulkanDevice()
 {
   if (m_grCtx) {
-    m_grCtx->abandonContext();
+    // Textures cached by surfaces (e.g. after moving the window to
+    // another GPU) keep this context alive; the context must be
+    // destroyed before the device (it frees its memory on it).
+    const int textures = SkiaSurface::releaseTextures(m_grCtx.get());
+    LOG(INFO, "VK: Released %d cached textures with the GPU context\n", textures);
+    if (!m_grCtx->unique()) {
+      // Something else still uses the context: keep the device (leak
+      // it) instead of crashing when the context is destroyed.
+      LOG(ERROR, "VK: The GPU context is still in use, keeping its device\n");
+      (void)m_grCtx.release();
+      return;
+    }
+    m_grCtx->releaseResourcesAndAbandonContext();
     m_grCtx.reset();
   }
   if (m_device) {
