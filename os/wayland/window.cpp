@@ -163,6 +163,8 @@ WindowWayland::WindowWayland(const WindowSpec& spec)
   , m_resizable(spec.resizable())
   , m_modal(spec.modal())
   , m_kind(spec.kind())
+  , m_popupAnchor(spec.popupAnchor())
+  , m_popupSide(spec.popupSide())
   , m_parent(dynamic_cast<WindowWayland*>(spec.parent()))
 {
   Wayland* wl = Wayland::connect();
@@ -312,13 +314,65 @@ xdg_positioner* WindowWayland::makePositioner(const gfx::Rect& screenRect) const
 {
   Wayland* wl = Wayland::instance();
 
-  // Position relative to the parent, in the parent's logical units
+  // Positions relative to the parent, in the parent's logical units
   const double pf = m_parent->scaleFactor();
-  const gfx::Point rel = screenRect.origin() - m_parent->m_origin;
-  const int x = int(std::lround(rel.x / pf));
-  const int y = int(std::lround(rel.y / pf));
+  auto toParent = [this, pf](const gfx::Point& screenPt) {
+    const gfx::Point rel = screenPt - m_parent->m_origin;
+    return gfx::Point(int(std::lround(rel.x / pf)), int(std::lround(rel.y / pf)));
+  };
+  const gfx::Point pos = toParent(screenRect.origin());
+  const int x = pos.x;
+  const int y = pos.y;
   const gfx::Size parentLogical = m_parent->m_logicalSize;
   const gfx::Size size = toLogical(screenRect.size());
+
+  // The anchor given by the app (e.g. the menu item that opened this
+  // submenu), inside the parent as the protocol requires.
+  gfx::Rect anchor;
+  if (m_popupSide != WindowSpec::PopupSide::None && !m_popupAnchor.isEmpty()) {
+    anchor = gfx::Rect(toParent(m_popupAnchor.origin()), toParent(m_popupAnchor.point2()));
+    anchor &= gfx::Rect(0, 0, parentLogical.w, parentLogical.h);
+  }
+
+  if (!anchor.isEmpty()) {
+    // The compositor knows where our window is (we don't): it places
+    // the popup on the preferred side of the anchor and flips it to
+    // the other side if it doesn't fit (sliding it if neither fits).
+    xdg_positioner* positioner = xdg_wm_base_create_positioner(wl->wmBase());
+    xdg_positioner_set_size(positioner, std::max(1, size.w), std::max(1, size.h));
+    uint32_t adjust = XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X |
+                      XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y;
+    switch (m_popupSide) {
+      case WindowSpec::PopupSide::Point:
+        xdg_positioner_set_anchor_rect(positioner, anchor.x, anchor.y, 1, 1);
+        xdg_positioner_set_anchor(positioner, XDG_POSITIONER_ANCHOR_TOP_LEFT);
+        xdg_positioner_set_gravity(positioner, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+        adjust |= XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X |
+                  XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y;
+        break;
+      case WindowSpec::PopupSide::Below:
+        xdg_positioner_set_anchor_rect(positioner, anchor.x, anchor.y, anchor.w, anchor.h);
+        xdg_positioner_set_anchor(positioner, XDG_POSITIONER_ANCHOR_BOTTOM_LEFT);
+        xdg_positioner_set_gravity(positioner, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+        adjust |= XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y;
+        break;
+      case WindowSpec::PopupSide::Right: {
+        xdg_positioner_set_anchor_rect(positioner, anchor.x, anchor.y, anchor.w, anchor.h);
+        xdg_positioner_set_anchor(positioner, XDG_POSITIONER_ANCHOR_TOP_RIGHT);
+        xdg_positioner_set_gravity(positioner, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+        // Keep the small vertical offset the app uses to align the
+        // first item of the submenu with its parent item.
+        xdg_positioner_set_offset(positioner, 0, std::clamp(y - anchor.y, -anchor.h, 0));
+        adjust |= XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X;
+        break;
+      }
+      default: break;
+    }
+    xdg_positioner_set_constraint_adjustment(positioner, adjust);
+    if (xdg_positioner_get_version(positioner) >= XDG_POSITIONER_SET_REACTIVE_SINCE_VERSION)
+      xdg_positioner_set_reactive(positioner);
+    return positioner;
+  }
 
   // The anchor rectangle must be inside the parent, the offset moves
   // the popup to the exact position asked by the app. The compositor

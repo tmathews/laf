@@ -33,6 +33,15 @@ public:
     Tooltip, // A tooltip (doesn't take the input)
   };
 
+  // Where a menu or popup prefers to be relative to its anchor (see
+  // popupAnchor()).
+  enum class PopupSide {
+    None,  // Exactly at frame() (the compositor may only slide it)
+    Point, // Down and right of the anchor (a point, e.g. a context menu)
+    Below, // Below the anchor (e.g. a menu bar item or a combobox)
+    Right, // Right of the anchor (e.g. a submenu next to its parent menu)
+  };
+
   enum class Position {
     Default,     // Default position selected by the OS (e.g. on Windows it is CW_USEDEFAULT)
     Frame,       // Position the window in the exact frame() coordinates
@@ -90,6 +99,20 @@ public:
   int scale() const { return m_scale; }
   const ScreenRef& screen() const { return m_screen; }
 
+  // What a menu/popup is attached to (in screen coordinates, like
+  // frame()) and on which side it prefers to be. Platforms where the
+  // compositor places popups (Wayland) put it there and flip it to the
+  // other side (or slide it) if it doesn't fit on the screen, which the
+  // app cannot know because it doesn't know where its window is.
+  // Ignored on other platforms (frame() is used).
+  const gfx::Rect& popupAnchor() const { return m_popupAnchor; }
+  PopupSide popupSide() const { return m_popupSide; }
+  void popupAnchor(const gfx::Rect& anchor, const PopupSide side)
+  {
+    m_popupAnchor = anchor;
+    m_popupSide = side;
+  }
+
   void frame(const gfx::Rect& frame) { m_frame = frame; }
   void contentRect(const gfx::Rect& contentRect) { m_contentRect = contentRect; }
   void scale(const int scale) { m_scale = scale; }
@@ -108,6 +131,8 @@ private:
   bool m_transparent = false;
   bool m_modal = false;
   gfx::Rect m_frame;
+  gfx::Rect m_popupAnchor;
+  PopupSide m_popupSide = PopupSide::None;
   gfx::Rect m_contentRect;
   int m_scale = 1;
   ScreenRef m_screen;

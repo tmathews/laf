@@ -219,6 +219,8 @@ private:
   bool m_borderless = false;
   bool m_modal = false;
   WindowSpec::Kind m_kind = WindowSpec::Kind::Normal;
+  gfx::Rect m_popupAnchor; // In screen coordinates (WindowSpec::popupAnchor())
+  WindowSpec::PopupSide m_popupSide = WindowSpec::PopupSide::None;
   WindowWayland* m_parent = nullptr;
   std::vector<WindowWayland*> m_popupChildren;
   gfx::Point m_origin;          // Origin in the top-level window (buffer pixels)
