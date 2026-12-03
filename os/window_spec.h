@@ -36,10 +36,11 @@ public:
   // Where a menu or popup prefers to be relative to its anchor (see
   // popupAnchor()).
   enum class PopupSide {
-    None,  // Exactly at frame() (the compositor may only slide it)
-    Point, // Down and right of the anchor (a point, e.g. a context menu)
-    Below, // Below the anchor (e.g. a menu bar item or a combobox)
-    Right, // Right of the anchor (e.g. a submenu next to its parent menu)
+    // (Names that aren't X11 macros like None or Below)
+    NoAnchor,      // Exactly at frame() (the compositor may only slide it)
+    AtPoint,       // Down and right of the anchor (a point, e.g. a context menu)
+    BelowAnchor,   // Below the anchor (e.g. a menu bar item or a combobox)
+    RightOfAnchor, // Right of the anchor (e.g. a submenu next to its parent menu)
   };
 
   enum class Position {
@@ -132,7 +133,7 @@ private:
   bool m_modal = false;
   gfx::Rect m_frame;
   gfx::Rect m_popupAnchor;
-  PopupSide m_popupSide = PopupSide::None;
+  PopupSide m_popupSide = PopupSide::NoAnchor;
   gfx::Rect m_contentRect;
   int m_scale = 1;
   ScreenRef m_screen;

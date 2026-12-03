@@ -329,7 +329,7 @@ xdg_positioner* WindowWayland::makePositioner(const gfx::Rect& screenRect) const
   // The anchor given by the app (e.g. the menu item that opened this
   // submenu), inside the parent as the protocol requires.
   gfx::Rect anchor;
-  if (m_popupSide != WindowSpec::PopupSide::None && !m_popupAnchor.isEmpty()) {
+  if (m_popupSide != WindowSpec::PopupSide::NoAnchor && !m_popupAnchor.isEmpty()) {
     anchor = gfx::Rect(toParent(m_popupAnchor.origin()), toParent(m_popupAnchor.point2()));
     anchor &= gfx::Rect(0, 0, parentLogical.w, parentLogical.h);
   }
@@ -343,20 +343,20 @@ xdg_positioner* WindowWayland::makePositioner(const gfx::Rect& screenRect) const
     uint32_t adjust = XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X |
                       XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y;
     switch (m_popupSide) {
-      case WindowSpec::PopupSide::Point:
+      case WindowSpec::PopupSide::AtPoint:
         xdg_positioner_set_anchor_rect(positioner, anchor.x, anchor.y, 1, 1);
         xdg_positioner_set_anchor(positioner, XDG_POSITIONER_ANCHOR_TOP_LEFT);
         xdg_positioner_set_gravity(positioner, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
         adjust |= XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X |
                   XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y;
         break;
-      case WindowSpec::PopupSide::Below:
+      case WindowSpec::PopupSide::BelowAnchor:
         xdg_positioner_set_anchor_rect(positioner, anchor.x, anchor.y, anchor.w, anchor.h);
         xdg_positioner_set_anchor(positioner, XDG_POSITIONER_ANCHOR_BOTTOM_LEFT);
         xdg_positioner_set_gravity(positioner, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
         adjust |= XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y;
         break;
-      case WindowSpec::PopupSide::Right: {
+      case WindowSpec::PopupSide::RightOfAnchor: {
         xdg_positioner_set_anchor_rect(positioner, anchor.x, anchor.y, anchor.w, anchor.h);
         xdg_positioner_set_anchor(positioner, XDG_POSITIONER_ANCHOR_TOP_RIGHT);
         xdg_positioner_set_gravity(positioner, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
